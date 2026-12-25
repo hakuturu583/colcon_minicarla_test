@@ -1,0 +1,13 @@
+name: autoware-index-validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    uses: autowarefoundation/autoware-index-github-actions/.github/workflows/validate-package.yaml@main
+    with:
+      ros_distro: jazzy
+      package_name: colcon_minicarla_test

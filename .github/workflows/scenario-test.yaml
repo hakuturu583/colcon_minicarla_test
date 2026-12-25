@@ -1,0 +1,50 @@
+# The closed-loop tests, which autoware-index-validate skips: it has no scenario environment.
+name: scenario-test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  scenario-test:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/autowarefoundation/autoware:core-devel-jazzy
+    defaults:
+      run:
+        shell: bash
+    env:
+      AUTOWARE_PLANNING_SCENARIO_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: src/colcon_minicarla_test
+
+      # A job container cannot raise net.core.rmem_max to the 10 MB the image's config asks for.
+      - name: Relax the CycloneDDS socket buffer minimum
+        run: sed -i 's|min="10MB"|min="default"|' "${CYCLONEDDS_URI#file://}"
+
+      - name: Install the scenario environment
+        run: src/colcon_minicarla_test/scripts/install_scenario_env.sh
+
+      - name: Build
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source /opt/autoware/setup.bash
+          colcon build --packages-select colcon_minicarla_test --cmake-args -DCMAKE_BUILD_TYPE=Release
+
+      - name: Test
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source /opt/autoware/setup.bash
+          source install/setup.bash
+          colcon test --packages-select colcon_minicarla_test --event-handlers console_cohesion+ --return-code-on-test-failure
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: planning-scenario
+          path: build/colcon_minicarla_test/planning_scenario
