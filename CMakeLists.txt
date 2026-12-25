@@ -48,7 +48,6 @@ if(BUILD_TESTING)
   # The vehicle: the scenario's is not described as an Autoware vehicle yet.
   set(vehicle_info "$(find-pkg-share autoware_test_utils)/config/test_vehicle_info.param.yaml")
   set(core_planning
-    SCENARIO stop_sign
     MAP town10hd_opt
     LAUNCH_PACKAGE autoware_core_planning
     LAUNCH_FILE autoware_core_planning.launch.xml
@@ -58,17 +57,27 @@ if(BUILD_TESTING)
   )
   # Everything but the mission planner: the scenario gives the route.
   add_planning_scenario_test(core_lane_driving_stop_sign ${core_planning}
+    SCENARIO stop_sign
     EXCLUDE_NODES mission_planner
   )
   # motion_velocity_planner cut out: the smoother reads the converted behavior path instead.
   set(motion_planning /planning/scenario_planning/lane_driving/motion_planning)
   add_planning_scenario_test(core_behavior_stop_sign ${core_planning}
+    SCENARIO stop_sign
     INCLUDE_NODES
       path_generator
       behavior_velocity_planner
       path_to_trajectory_converter
       velocity_smoother
     REMAPS "velocity_smoother:~/input/trajectory:=${motion_planning}/path_optimizer/trajectory"
+  )
+  # A logical scenario: every case of it, judged by its gate.
+  add_planning_scenario_test(core_lane_driving_logical_stop_sign ${core_planning}
+    EXCLUDE_NODES mission_planner
+    SCENARIO logical_stop_sign
+    SCENARIO_PACKAGE
+      "logical-stop-sign-scenario @ file://${CMAKE_CURRENT_SOURCE_DIR}/test/logical_stop_sign_scenario"
+    GATE
   )
 endif()
 

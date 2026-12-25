@@ -69,6 +69,17 @@ def test_each_package_has_its_own(pipx):
     assert scenario_env.scenario_python("a==1") != scenario_env.scenario_python("a==2")
 
 
+def test_an_edited_local_package_gets_a_new_environment(pipx, tmp_path):
+    document = tmp_path / "scenario" / "document.yaml"
+    document.parent.mkdir()
+    document.write_text("gate: {min_success_rate: 0.5}")
+    package = f"some-scenario @ file://{document.parent}"
+    python = scenario_env.scenario_python(package)
+    assert scenario_env.scenario_python(package) == python
+    document.write_text("gate: {min_success_rate: 1.0}")
+    assert scenario_env.scenario_python(package) != python
+
+
 def test_a_package_without_a_name_is_refused(pipx):
     with pytest.raises(scenario_env.ScenarioEnvironmentError, match="with a name"):
         scenario_env.scenario_python("git+https://github.com/a/b")

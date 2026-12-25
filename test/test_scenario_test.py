@@ -29,6 +29,12 @@ import json, sys
 from pathlib import Path
 args = sys.argv[1:]
 cases = json.loads(Path(__file__).with_name("cases.json").read_text())
+gate = Path(__file__).with_name("gate.json")
+if "--markdown" in args:  # `-m autoware_carla_scenario.gate.evaluate`
+    if not gate.exists():
+        sys.exit("no gate record to judge")
+    Path(args[args.index("--json") + 1]).write_text(gate.read_text())
+    sys.exit(0 if all(v["passed"] for v in json.loads(gate.read_text())["verdicts"]) else 1)
 dirs = dict(a.split("=", 1) for a in args if a.startswith("hydra."))
 if "--multirun" in args:
     out = Path(dirs["hydra.sweep.dir"])
@@ -128,6 +134,49 @@ def test_a_batch_fails_with_the_cases_that_failed(fake_python, tmp_path):
 def test_a_batch_without_cases_fails(fake_python, tmp_path):
     run = _run(fake_python(), tmp_path, "--multirun", "scenario=nothing*")
     assert not run.passed and run.message == "0/0 cases passed"
+    assert _junit(run, tmp_path)[1] == [("stop_sign", True)]
+
+
+def _gate(passed):
+    rate = {"name": "min_success_rate", "passed": passed, "value": 0.5, "comparison": ">="}
+    rate.update(threshold=0.5 if passed else 0.9, detail="1 of 2 passed")
+    verdict = {"scenario": "stop_sign", "passed": passed, "runs": 2, "passed_runs": 1}
+    return {"verdicts": [{**verdict, "criteria": [rate]}]}
+
+
+def _run_gate(python, tmp_path, *overrides):
+    return scenario_test.run_planning_scenario(
+        "stop_sign", "pkg:factory", list(overrides), tmp_path / "out", python=python, gate=True
+    )
+
+
+@pytest.mark.parametrize("passed", [True, False])
+def test_the_gate_decides_not_the_cases(fake_python, tmp_path, passed):
+    python = fake_python(_case(True, 29), _case(False, 39))
+    (python.parent / "gate.json").write_text(json.dumps(_gate(passed)))
+    run = _run_gate(python, tmp_path, "scenario=planning/stop_sign", "map=town")
+    # A batch of the one scenario.
+    assert "--multirun" in run.command and "scenario=planning/stop_sig[n]" in run.command
+    assert run.passed == passed
+    assert ("required >= 0.9" in run.message) != passed
+    assert [c["passed"] for c in run.summary()["cases"]] == [True, False]
+    suite, cases = _junit(run, tmp_path)
+    assert cases == [("stop_sign[stop_sign.min_success_rate]", not passed)]
+
+
+def test_a_scenario_without_a_gate_fails(fake_python, tmp_path):
+    run = _run_gate(fake_python(_case(True, 29)), tmp_path, "scenario=stop_sign*", "--multirun")
+    assert "scenario=stop_sign*" in run.command and run.command.count("--multirun") == 1
+    assert not run.passed and "no gate record to judge" in run.message
+    assert _junit(run, tmp_path)[1] == [("stop_sign", True)]
+
+
+def test_a_batch_that_did_not_finish_fails_whatever_the_gate_says(tmp_path):
+    run = scenario_test.ScenarioRun(
+        name="stop_sign", returncode=-9, output_dir=tmp_path, wall_time_s=1.0, command=[]
+    )
+    run.gate = {**_gate(True), "exit_code": 0}
+    assert not run.passed and "did not finish" in run.message
     assert _junit(run, tmp_path)[1] == [("stop_sign", True)]
 
 

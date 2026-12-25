@@ -1,0 +1,109 @@
+# @package _global_
+scenario:
+  name: logical_stop_sign
+  timeout_seconds: null
+  params:
+    initial_speed_kmh: null
+    approach_m: null
+  case_tags: []
+  route:
+    index: 0
+    lanelet_ids: []
+    start_s: 0.0
+    end_s: 0.0
+    segment_kinds: []
+    segment_ends: []
+    segment_lanelet_counts: []
+    junction_turns: []
+    case_count: 0
+    drawn_params: []
+  route_exclude: ${map.no_3d_model_lanelet_ids}
+map:
+  name: Town10HD_Opt
+  source: git+https://huggingface.co/datasets/AutowareFoundation/carla-ue5-maps@c834d5cbcefee0bdf6d7cb3694a2cbb3cab512f6#autoware_maps/Town10HD_Opt
+  no_3d_model_lanelet_ids: []
+ego:
+  vehicle_type: ${scenario_document:'logical_stop_sign',ego.vehicle_type}
+  initial_speed_kmh: ${scenario_document:'logical_stop_sign',ego.initial_speed_kmh,${scenario.params}}
+  spawn_lanelet_id: ${scenario_document:'logical_stop_sign',ego.spawn.lanelet_id}
+  spawn_s: ${scenario_document:'logical_stop_sign',ego.spawn.s.value,${scenario.params}}
+  spawn_t: ${scenario_document:'logical_stop_sign',ego.spawn.t}
+  spawn_heading: ${scenario_document:'logical_stop_sign',ego.spawn.heading}
+  entity: ${scenario_document:'logical_stop_sign',ego.driven_by}
+  goal_lanelet_id: ${scenario_document:'logical_stop_sign',ego.goal.lanelet_id}
+  goal_s: ${scenario_document:'logical_stop_sign',ego.goal.s}
+sweep:
+  route:
+    segments:
+    - kind: lane
+      length:
+        min: \${approach_m}
+        max: \${approach_m}
+      lanes_left: {}
+      lanes_right: {}
+      lanes_kerb: {}
+      lanes_offside: {}
+      opposite_lane: any
+      shape: any
+      stop_line: 'yes'
+      traffic_light_stop_line: any
+      private: any
+    - kind: junction
+      turn: any
+      traffic_light: 'no'
+      traffic_light_arrow: any
+      crossing_from_left: any
+      crossing_from_right: any
+      crossing_from_opposite: any
+      approach_from_left: any
+      approach_from_right: any
+      approach_from_opposite: any
+      crossing_from_kerb: any
+      crossing_from_offside: any
+      approach_from_kerb: any
+      approach_from_offside: any
+      form: any
+      crosswalk_entry: any
+      crosswalk_exit: any
+      private: any
+      sight_left: {}
+      sight_right: {}
+      sight_opposite: {}
+      sight_kerb: {}
+      sight_offside: {}
+    - kind: lane
+      length:
+        min: 13.0
+        max: 13.0
+      lanes_left: {}
+      lanes_right: {}
+      lanes_kerb: {}
+      lanes_offside: {}
+      opposite_lane: any
+      shape: any
+      stop_line: any
+      traffic_light_stop_line: any
+      private: any
+    ego_spawn_s: 0.0
+    ego_goal: true
+    ego_goal_margin: 0.0
+    match_index: 0
+    max_matches: 64
+  exclude:
+    ego.spawn_lanelet_id: ${map.no_3d_model_lanelet_ids}
+    ego.goal_lanelet_id: ${map.no_3d_model_lanelet_ids}
+    scenario.route.lanelet_ids: ${map.no_3d_model_lanelet_ids}
+  constraints:
+    scenario.params.initial_speed_kmh:
+    - type: values
+      values:
+      - 0.0
+      - 15.0
+    scenario.params.approach_m:
+    - type: values
+      values:
+      - 15.0
+      - 25.0
+  defaults:
+    scenario.params.initial_speed_kmh: 0.0
+    scenario.params.approach_m: 25.0

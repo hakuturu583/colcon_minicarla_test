@@ -22,6 +22,7 @@ environment per requirement, and makes it again after 14 days.
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -92,6 +93,23 @@ def scenario_python(package: Optional[str] = None) -> Path:
     return Path(environment["python"])
 
 
+def _pip_args(package: str) -> str:
+    """*package* for pip, and for pipx to tell its environments apart by.
+
+    pipx knows a package in a directory (``name @ file:///...``) by the directory's name only, and
+    would run the scenario as it was first installed; a digest of its files goes along, as a
+    build setting that means nothing.
+    """
+    args = [package]
+    directory = Path(package.partition("file://")[2])
+    if "file://" in package and directory.is_dir():
+        digest = hashlib.sha256()
+        for path in sorted(p for p in directory.rglob("*") if p.is_file()):
+            digest.update(f"{path.relative_to(directory)}\n".encode() + path.read_bytes())
+        args += ["--config-settings", f"scenario-digest={digest.hexdigest()[:16]}"]
+    return shlex.join(args)
+
+
 def _lock(lock: IO[str], deadline: float) -> None:
     while True:
         try:
@@ -118,7 +136,7 @@ def _pipx_run(package: str, deadline: float) -> dict[str, Any]:
     # ROS was built for: ours. The framework is the spec because pipx finds no single name for a
     # URL that is installed along with something else.
     command = [pipx, "run", "--python", sys.executable, "--spec", FRAMEWORK]
-    command += ["--pip-args", shlex.quote(package), "python", "-c", _PROBE]
+    command += ["--pip-args", _pip_args(package), "python", "-c", _PROBE]
     command.append(name[1].lower().replace("_", "-"))
     # A process group of its own: pip and git, which pipx starts, end with it. Otherwise they
     # would go on writing the environment after the lock is released.

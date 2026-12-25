@@ -33,6 +33,8 @@ from dataclasses import dataclass
 from dataclasses import field
 import logging
 import os
+from pathlib import Path
+import tempfile
 import time
 from typing import Any
 from typing import Callable
@@ -77,6 +79,10 @@ def parameter_args(name: str, value: Any) -> list[str]:
     return ["-p", f"{name}:={text.removesuffix('...').strip()}"]
 
 
+#: Holds the parameter files of ComponentConfig.ros_arguments; removed when the process ends.
+_PARAMETER_FILES = tempfile.TemporaryDirectory(prefix="colcon_minicarla_test-")
+
+
 @dataclass
 class ComponentConfig:
     """One composable node, as a launch file's ComposableNode describes it."""
@@ -108,11 +114,22 @@ class ComponentConfig:
         for path in self.parameter_files:
             args += ["--params-file", os.fspath(path)]
         args += list(self.launch_parameter_args)
-        for key, value in {**self.parameters, "use_sim_time": True}.items():
-            args += parameter_args(key, value)
+        args += ["--params-file", self._own_parameter_file()]
         for src, dst in [*self.remappings.items(), *self.launch_remappings]:
             args += ["-r", f"{src}:={dst}"]
         return args
+
+    def _own_parameter_file(self) -> str:
+        """Write ``parameters`` and ``use_sim_time`` to a file under the node's full name.
+
+        launch writes a ``<param>`` the same way, and ROS prefers a value given to a node's name
+        to any given to every node, however late: ``-p name:=value`` would lose to it.
+        """
+        name = self.fully_qualified_name
+        path = Path(_PARAMETER_FILES.name, name.strip("/").replace("/", ".") + ".yaml")
+        parameters = {**self.parameters, "use_sim_time": True}
+        path.write_text(yaml.safe_dump({name: {"ros__parameters": parameters}}), encoding="utf-8")
+        return str(path)
 
     @property
     def fully_qualified_name(self) -> str:

@@ -207,6 +207,15 @@ A sweep runs as a batch: pass `--multirun` and a pattern as the scenario
 reads its `batch_results.json`. It passes when there is at least one case and every case
 passes. The JUnit result has one `<testcase>` per case, `<name>[<the case's overrides>]`.
 
+With `GATE` (`--gate`) the scenario is a logical one, and the test does what the framework
+documents for it: a batch of every case the scenario expands to, then `scenario-gate` on the
+batch's gate records. Its exit status is the verdict, not the cases': a gate may allow some to
+fail. JUnit therefore has one test case per criterion (colcon counts any failed one), and the cases
+are in `summary.json`. The test also fails when the batch did not finish (a timeout, a crash),
+whatever the records it left say, and when there is nothing to judge (no gate in the document).
+The runner expands a scenario only in a batch and makes a batch only of a pattern, so
+`stop_sign` is passed as `stop_sig[n]`, which matches nothing else.
+
 Tests may run side by side (colcon tests packages in parallel): each run takes a slot of its
 own, a range of ports for its mini-carla and a ROS domain (`run_slot.py`).
 
@@ -247,6 +256,8 @@ add_planning_scenario_test(core_behavior_stop_sign
    planner's) is an error only for the nodes that use it.
 2. **Cut**: `INCLUDE_NODES` / `EXCLUDE_NODES` by node name; `REMAPS` prepends remappings (ROS
    applies the first matching rule) to bypass a cut-out node; `PARAMS` override per node.
+   They go in a parameter file under the node's full name, as launch gives a `<param>`: ROS lets
+   a value for `/**`, which `-p` sets, lose to that one.
 3. **Discover** (`discover_endpoints`): the slice and its providers (Autoware's Lanelet2 map
    loader, from the scenario's map) are loaded once (once per batch, too) and the ROS graph gives what each node
    publishes and subscribes to.

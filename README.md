@@ -67,6 +67,27 @@ in your own package, or to use another scenario package, name it in the test:
       "stop-sign-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@<commit>"
 ```
 
+### Logical scenarios
+
+A logical scenario describes a kind of road and a grid of parameters instead of one place, and
+states a `gate`: how many of its cases must run, and how many of them must pass. With `GATE` the
+test runs every case, one after the other, and passes when the gate does:
+
+```cmake
+  add_planning_scenario_test(logical_stop_sign
+    SCENARIO logical_stop_sign
+    SCENARIO_PACKAGE "<a package with a logical scenario>"
+    GATE
+    TIMEOUT 600  # for all the cases
+    ...
+  )
+```
+
+Expanding the cases and judging the gate are both the framework's own (`scenario-gate`). A
+scenario without a gate fails. The test result has one entry per criterion of the gate, and
+`gate.md` in the output directory is its report.
+[test/logical_stop_sign_scenario](test/logical_stop_sign_scenario) is an example.
+
 Each test leaves its output in
 `build/<package>/planning_scenario/<test>/`: the scenario's result, a log, and one record per
 tick of the planners.

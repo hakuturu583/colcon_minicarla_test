@@ -1,0 +1,10 @@
+# @package _global_
+map:
+  name: Town10HD_Opt
+  source: git+https://huggingface.co/datasets/AutowareFoundation/carla-ue5-maps@c834d5cbcefee0bdf6d7cb3694a2cbb3cab512f6#autoware_maps/Town10HD_Opt
+  directory: null
+  lanelet2_path: null
+  xodr_path: null
+  projector_type: null
+  overwrite_xodr: false
+  no_3d_model_lanelet_ids: []
