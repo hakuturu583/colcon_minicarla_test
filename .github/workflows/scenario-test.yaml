@@ -1,4 +1,4 @@
-# The closed-loop tests, which autoware-index-validate skips: it has no scenario environment.
+# The closed-loop tests, required: autoware-index-validate skips them if its image has no pipx.
 name: scenario-test
 
 on:
@@ -26,9 +26,6 @@ jobs:
       # A job container cannot raise net.core.rmem_max to the 10 MB the image's config asks for.
       - name: Relax the CycloneDDS socket buffer minimum
         run: sed -i 's|min="10MB"|min="default"|' "${CYCLONEDDS_URI#file://}"
-
-      - name: Install the scenario environment
-        run: src/colcon_minicarla_test/scripts/install_scenario_env.sh
 
       - name: Build
         run: |

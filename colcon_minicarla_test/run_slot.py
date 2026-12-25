@@ -68,11 +68,17 @@ def _ports_free(slot: RunSlot) -> bool:
     return True
 
 
+def lock_directory() -> Path:
+    """Where this user's scenario tests keep their file locks."""
+    directory = Path(tempfile.gettempdir()) / f"colcon_minicarla_test-{os.getuid()}"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    return directory
+
+
 @contextmanager
 def take_slot() -> Iterator[RunSlot]:
     """Hold the first slot no other scenario test holds and nothing else listens on."""
-    directory = Path(tempfile.gettempdir()) / f"colcon_minicarla_test-{os.getuid()}"
-    directory.mkdir(mode=0o700, exist_ok=True)
+    directory = lock_directory()
     for index in range(SLOTS):
         with open(directory / f"slot-{index}.lock", "w", encoding="utf-8") as lock:
             try:

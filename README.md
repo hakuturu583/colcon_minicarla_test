@@ -50,13 +50,24 @@ nothing). When the ego does not move, look there first.
 ## Run
 
 ```bash
-ros2 run colcon_minicarla_test install_scenario_env.sh   # once: the simulator and the scenarios
 colcon test --packages-select <your package>
 ```
 
-Without that environment the scenario tests are skipped;
-`AUTOWARE_PLANNING_SCENARIO_REQUIRED=1` makes them fail instead (for CI). The first run
-downloads the scenario's map. Each test leaves its output in
+There is nothing to install first: the test gets the simulator and the scenarios with
+[`pipx run`](https://pipx.pypa.io). The first run downloads them (750 MB in pipx's cache, which
+renews them after 14 days) and the scenario's map, so it needs the network. Without pipx the
+scenario tests are skipped; `AUTOWARE_PLANNING_SCENARIO_REQUIRED=1` makes them fail instead (for
+CI).
+
+The scenarios are `autoware_eval_scenarios` at a commit this package pins. To choose the version
+in your own package, or to use another scenario package, name it in the test:
+
+```cmake
+    SCENARIO_PACKAGE
+      "stop-sign-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@<commit>"
+```
+
+Each test leaves its output in
 `build/<package>/planning_scenario/<test>/`: the scenario's result, a log, and one record per
 tick of the planners.
 
