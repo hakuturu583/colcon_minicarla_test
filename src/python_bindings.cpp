@@ -364,9 +364,10 @@ PYBIND11_MODULE(_native, m)
   m.doc() = "rclcpp executors and composable nodes, driven from a planning scenario test";
 
   // NodeBaseInterface is passed between the classes below, never used from Python.
-  py::class_<
+  const py::class_<
     rclcpp::node_interfaces::NodeBaseInterface,
-    std::shared_ptr<rclcpp::node_interfaces::NodeBaseInterface>>(m, "NodeBase");
+    std::shared_ptr<rclcpp::node_interfaces::NodeBaseInterface>>
+    node_base(m, "NodeBase");
 
   py::class_<Context, std::shared_ptr<Context>>(m, "Context")
     .def(py::init<const std::vector<std::string> &>(), py::arg("args"))
