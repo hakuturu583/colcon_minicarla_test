@@ -21,7 +21,6 @@ target_link_libraries(_native PRIVATE
 )
 install(TARGETS _native DESTINATION "${PYTHON_INSTALL_DIR}/${PROJECT_NAME}")
 
-install(PROGRAMS scripts/install_scenario_env.sh DESTINATION lib/${PROJECT_NAME})
 # find_package() reads it from here; the extras file includes it.
 install(FILES cmake/add_planning_scenario_test.cmake DESTINATION share/${PROJECT_NAME}/cmake)
 
@@ -36,7 +35,7 @@ if(BUILD_TESTING)
   rclcpp_components_register_nodes(io_test_component "colcon_minicarla_test::test::Doubler")
   install(TARGETS io_test_component LIBRARY DESTINATION lib)
 
-  foreach(test_name native ground_truth launch_slice run_slot scenario_test)
+  foreach(test_name native ground_truth launch_slice run_slot scenario_env scenario_test)
     ament_add_pytest_test(test_${test_name} test/test_${test_name}.py
       TIMEOUT 60
       APPEND_ENV PYTHONPATH=${CMAKE_INSTALL_PREFIX}/${PYTHON_INSTALL_DIR}
@@ -44,7 +43,7 @@ if(BUILD_TESTING)
   endforeach()
 
   # Closed loop: slices of Autoware Core's planning launch file through the stop-sign
-  # scenario. Skipped where the scenario environment is not installed.
+  # scenario. Skipped where there is no pipx to make the scenario environment.
   include(cmake/add_planning_scenario_test.cmake)
   # The vehicle: the scenario's is not described as an Autoware vehicle yet.
   set(vehicle_info "$(find-pkg-share autoware_test_utils)/config/test_vehicle_info.param.yaml")

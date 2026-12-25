@@ -277,11 +277,19 @@ repository (autoware_launch) is sliced the same way.
 
 ### The scenario environment
 
-`ros2 run colcon_minicarla_test install_scenario_env.sh` makes a virtual environment with
-`--system-site-packages` on the ROS Python, which keeps `rclpy`, the message packages and this
-package importable. It holds the scenario package, `autoware_eval_scenarios` at a pinned
-commit, and the framework release that package pins.
-`AUTOWARE_PLANNING_SCENARIO_PYTHON` points at another environment's Python.
+The test itself makes it when it runs, with `pipx run` on the ROS Python (`scenario_env.py`).
+It holds the scenario package, `autoware_eval_scenarios` at a pinned commit unless the test names
+a `SCENARIO_PACKAGE`, and the framework release that package pins. pipx keeps one environment per
+requirement in its cache and makes it again after 14 days. Two things pipx leaves to its caller: a
+file lock keeps tests that colcon runs in parallel from making one environment twice, and an
+environment that a failed installation left behind, which pipx would run as it is, is made anew.
+
+The environment is isolated: with `--system-site-packages`, pipx 1.4.3 fails on the
+Autoware image, where one system package has broken metadata. `rclpy`, the message packages, this
+package and the system packages they import are on `PYTHONPATH` instead, after the environment's
+own; since pipx clears that variable, `pipx run` only gives the environment's Python, and the
+scenario is started with it directly. `AUTOWARE_PLANNING_SCENARIO_PYTHON` points at another
+environment's Python.
 
 ## Timing (stop-sign scenario, mini-carla, 20 Hz ticks)
 

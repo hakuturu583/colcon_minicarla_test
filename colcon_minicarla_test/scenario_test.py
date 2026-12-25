@@ -14,9 +14,9 @@
 r"""Run one planning scenario test: the scenario framework's own runner, in its own environment.
 
 The scenario framework (``autoware-carla-scenario``) and the scenario package
-(``autoware_eval_scenarios``) live in a virtual environment created on the ROS Python with
-``--system-site-packages``, so ``rclpy``, the message packages and this package stay
-importable there. This module finds that environment, runs
+(``autoware_eval_scenarios``) live in an environment ``pipx run`` makes on the ROS Python
+(:mod:`~colcon_minicarla_test.scenario_env`); ``rclpy``, the message packages and this package
+are importable there through ``PYTHONPATH``. This module gets that environment, runs
 ``python -m autoware_carla_scenario.examples.run`` in it with the planner pipeline as the
 ego's driver policy, and reads back the scenario's result JSON and the planner's per-tick
 record. With ``--multirun`` among the overrides the run is a batch, one case per sweep point:
@@ -42,6 +42,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import site
 import subprocess
 import sys
 import time
@@ -54,9 +55,10 @@ import yaml
 
 from .launch_slice import SLICE_ENV
 from .run_slot import take_slot
+from .scenario_env import ScenarioEnvironmentError
+from .scenario_env import ScenarioEnvironmentMissing
+from .scenario_env import scenario_python
 
-#: Where ``scripts/install_scenario_env.sh`` puts the scenario environment.
-DEFAULT_VENV = "~/.local/share/colcon_minicarla_test/venv"
 #: The policy that runs the slice given on the command line.
 SLICE_POLICY = "colcon_minicarla_test.carla_scenario:slice_from_env"
 #: Overrides every scenario test passes; ``+planning_test=default`` ships in autoware_eval_scenarios.
@@ -68,25 +70,6 @@ BATCH_SUBDIR = "batch"
 def is_multirun(overrides: Sequence[str]) -> bool:
     """Whether *overrides* ask for a batch, as Hydra reads them (``--multirun`` or ``-m``)."""
     return any(o in ("--multirun", "-m") for o in overrides)
-
-
-class ScenarioEnvironmentMissing(RuntimeError):
-    """The scenario environment (a virtual environment) is not installed."""
-
-
-def find_scenario_python() -> Path:
-    """Find the Python of the scenario environment.
-
-    ``AUTOWARE_PLANNING_SCENARIO_PYTHON`` names it directly; otherwise it is :data:`DEFAULT_VENV`.
-    """
-    explicit = os.environ.get("AUTOWARE_PLANNING_SCENARIO_PYTHON")
-    python = Path(explicit or f"{DEFAULT_VENV}/bin/python").expanduser()
-    if not python.exists():
-        raise ScenarioEnvironmentMissing(
-            f"no scenario environment at {python}; install it with "
-            "`ros2 run colcon_minicarla_test install_scenario_env.sh`"
-        )
-    return python
 
 
 def _site_packages(python: Path) -> str:
@@ -196,17 +179,18 @@ def run_planning_scenario(
     (:mod:`~colcon_minicarla_test.run_slot`), unless *overrides* or *env* name them.
     *pythonpath* is where *policy*'s module is.
     """
-    python = python or find_scenario_python()
+    python = python or scenario_python()
     output_dir = Path(output_dir).resolve()
     if output_dir.exists():
         shutil.rmtree(output_dir)
     output_dir.mkdir(parents=True)
     run_env = dict(os.environ)
-    # ROS's setup scripts put the ROS site-packages on PYTHONPATH, ahead of the venv's own:
-    # the venv's (the scenario framework's pinned dependencies) has to come first.
+    # The environment's own packages (the scenario framework's pinned dependencies) come first,
+    # then ROS's, which its setup scripts put on PYTHONPATH, then the system's, which ROS's import.
     run_env["PYTHONPATH"] = os.pathsep.join(
         [_site_packages(python), *map(str, pythonpath)]
         + [p for p in run_env.get("PYTHONPATH", "").split(os.pathsep) if p]
+        + site.getsitepackages()
     )
     run_env["PLANNING_SCENARIO_LOG"] = str(output_dir / "planning.jsonl")
     run_env.setdefault("PYTHONUNBUFFERED", "1")
@@ -387,6 +371,7 @@ def make_parser() -> argparse.ArgumentParser:
     rule("--param", "NODE:NAME:=VALUE", _node_pair)
     cut.add_argument("--output-topic")
     cut.add_argument("--map-source", choices=("scenario", "map_set"), default="scenario")
+    parser.add_argument("--scenario-package", help="pip requirement of the scenario package")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--junit", type=Path)
     parser.add_argument("--timeout", type=float, default=600.0)
@@ -401,10 +386,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.launch_file and not args.launch_package:
         parser.error("--launch-file needs --launch-package")
     try:
-        python = find_scenario_python()
+        python = scenario_python(args.scenario_package)
+    except ScenarioEnvironmentError as error:
+        print(f"[scenario_test] {error}", file=sys.stderr)
+        if args.junit:
+            result = {"passed": False, "message": str(error)}
+            failed = ScenarioRun(args.name, 1, args.output_dir, 0.0, [], result)
+            write_junit(args.junit, failed, args.name)
+        return 1
     except ScenarioEnvironmentMissing as missing:
-        # Skipped, not failed, unless the environment is required: a workspace without the
-        # scenario environment still builds and runs its other tests.
+        # Skipped, not failed, unless the environment is required: a machine without pipx
+        # still runs the workspace's other tests.
         print(f"[scenario_test] {missing}", file=sys.stderr)
         if os.environ.get("AUTOWARE_PLANNING_SCENARIO_REQUIRED", "0") == "1":
             return 1

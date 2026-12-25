@@ -34,9 +34,9 @@ import pytest
 
 from .adapter import PlannerAdapter
 from .adapter import PlannerConfig
-from .scenario_test import ScenarioEnvironmentMissing
+from .scenario_env import ScenarioEnvironmentMissing
+from .scenario_env import scenario_python
 from .scenario_test import ScenarioRun
-from .scenario_test import find_scenario_python
 from .scenario_test import run_planning_scenario
 
 
@@ -64,10 +64,10 @@ def planning_scenario(tmp_path: Path, request: pytest.FixtureRequest) -> Callabl
     """Run a scenario with a planner pipeline as the ego's driver.
 
     ``planning_scenario(policy, overrides, pythonpath=(), timeout_s=600)``; the test is
-    skipped when the scenario environment is not installed.
+    skipped when there is no scenario environment and no pipx to make one.
     """
     try:
-        python = find_scenario_python()
+        python = scenario_python()
     except ScenarioEnvironmentMissing as missing:
         pytest.skip(str(missing))
 

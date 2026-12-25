@@ -16,12 +16,15 @@
 #
 # The planners of a launch file drive the ego of SCENARIO in the scenario
 # framework's own runner (autoware_carla_scenario, simulator backend from the
-# scenario config), inside the scenario environment (install_scenario_env.sh).
-# The test is skipped when that environment is not installed, and fails when it
-# is required (AUTOWARE_PLANNING_SCENARIO_REQUIRED=1) but missing.
+# scenario config), in the environment `pipx run` makes from SCENARIO_PACKAGE when
+# the test runs, and keeps in its cache for later runs.
+# Without pipx the test is skipped, or fails if AUTOWARE_PLANNING_SCENARIO_REQUIRED=1.
 #
 # add_planning_scenario_test(<name>
 #   SCENARIO <scenario config, e.g. stop_sign>
+#   [SCENARIO_PACKAGE <requirement>]    pip requirement of the package that has SCENARIO, e.g.
+#                                       "<name> @ git+https://<repository>@<commit>"; default:
+#                                       autoware_eval_scenarios at the commit scenario_env.py pins
 #   [MAP <map config, e.g. town10hd_opt>]
 #   LAUNCH_FILE <file>                  in the package's launch directory
 #   [LAUNCH_PACKAGE <package>]          default: this package
@@ -52,7 +55,7 @@ function(add_planning_scenario_test name)
   set(slice_single LAUNCH_PACKAGE OUTPUT_TOPIC MAP_SOURCE)
   set(slice_multi LAUNCH_ARGS GLOBAL_PARAM_FILES INCLUDE_NODES EXCLUDE_NODES REMAPS PARAMS)
   cmake_parse_arguments(PARSE_ARGV 1 pst ""
-    "SCENARIO;MAP;TIMEOUT;LAUNCH_FILE;POLICY;${slice_single}"
+    "SCENARIO;SCENARIO_PACKAGE;MAP;TIMEOUT;LAUNCH_FILE;POLICY;${slice_single}"
     "PYTHONPATH;ARGS;ENV;${slice_multi}")
   if(pst_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
@@ -99,6 +102,9 @@ function(add_planning_scenario_test name)
       endforeach()
     endforeach()
   endif()
+  if(pst_SCENARIO_PACKAGE)
+    list(APPEND cmd "--scenario-package=${pst_SCENARIO_PACKAGE}")
+  endif()
   foreach(item IN LISTS pst_ENV)
     list(APPEND cmd --env "${item}")
   endforeach()
@@ -108,8 +114,9 @@ function(add_planning_scenario_test name)
   endif()
   list(APPEND cmd ${pst_ARGS})
 
-  # ament's run_test.py adds 60 s to its own kill timeout; the runner stops the scenario first.
-  math(EXPR ctest_timeout "${pst_TIMEOUT} + 60")
+  # The runner stops the scenario at TIMEOUT itself, and pipx at INSTALL_TIMEOUT_S
+  # (scenario_env.py, 600 s); this is the backstop.
+  math(EXPR ctest_timeout "${pst_TIMEOUT} + 660")
   ament_add_test(${name}
     COMMAND ${cmd}
     RESULT_FILE "${result_file}"
