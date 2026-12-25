@@ -126,3 +126,12 @@ def test_trajectory_to_timed_poses_starts_at_the_ego():
     )
     assert poses[0].x == pytest.approx(0.0)
     assert poses[-1].t == pytest.approx(5.0)
+
+
+def test_trajectory_times_count_from_the_point_nearest_the_ego():
+    trajectory = _trajectory([0, 1, 2, 3], [1.0] * 4)
+    for i, point in enumerate(trajectory.points):
+        point.time_from_start.sec = i
+    poses = gt.trajectory_to_timed_poses(trajectory, start_time=10.0, ego_xy=(2.0, 0.0))
+    assert (poses[0].t, poses[0].x) == (10.0, 2.0)
+    assert (poses[-1].t, poses[-1].x) == pytest.approx((11.0, 3.0))

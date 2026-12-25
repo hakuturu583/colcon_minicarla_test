@@ -136,6 +136,9 @@ class PlannerConfig:
     #: Planner-specific inputs and outputs (PlanningInput.extra / PlanningOutput.extra).
     extra_inputs: Mapping[str, TopicSpec] = field(default_factory=dict)
     extra_outputs: Mapping[str, TopicSpec] = field(default_factory=dict)
+    #: Inputs (of ``extra_inputs``) that get the message of another input, by its name: the
+    #: further topics the planners read it on.
+    input_copies: Mapping[str, str] = field(default_factory=dict)
     #: Makes the inputs (of ``extra_inputs``) that do not come from the simulator's ground truth.
     #: Read by whoever builds the PlanningInput, not by :class:`PlannerAdapter`.
     input_sources: Mapping[str, InputSource] = field(default_factory=dict)
@@ -300,7 +303,11 @@ class PlannerAdapter:
         self._time = now
 
         self._io.publish(CLOCK.topic, serialize_message(Clock(clock=inputs.stamp)))
-        self._step(inputs.messages())
+        messages = inputs.messages()
+        for name, source in self.config.input_copies.items():
+            if source in messages:
+                messages[name] = messages[source]
+        self._step(messages)
         updated = self._collect(now)
         return self._output(inputs, updated)
 

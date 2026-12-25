@@ -598,6 +598,7 @@ def plan_slice(
     inputs: dict[str, TopicSpec] = {}
     extra_inputs: dict[str, TopicSpec] = {}
     input_sources: dict[str, InputSource] = {}
+    input_copies: dict[str, str] = {}
     startup_inputs: dict[str, Any] = {}
     fed_by: dict[str, Optional[str]] = {}
     for topic, type_name in sorted(read.items()):
@@ -607,8 +608,13 @@ def plan_slice(
         # message sent once (the operation mode) still reaches a late reader.
         spec = TopicSpec(topic, _message(type_name), depth=1, transient_local=True)
         field_name = GROUND_TRUTH_INPUTS.get(type_name)
-        if field_name is not None and field_name not in inputs:
-            inputs[field_name] = spec
+        if field_name is not None:
+            if field_name not in inputs:
+                inputs[field_name] = spec
+            else:
+                name = _input_name(topic)
+                extra_inputs[name] = spec
+                input_copies[name] = field_name
             fed_by[topic] = f"ground truth ({field_name})"
         elif type_name in default_inputs:
             name = _input_name(topic)
@@ -649,6 +655,7 @@ def plan_slice(
         inputs=inputs,
         outputs={"trajectory": TopicSpec(output_topic, _message(TRAJECTORY_TYPE))},
         extra_inputs=extra_inputs,
+        input_copies=input_copies,
         input_sources=input_sources,
         startup_inputs=startup_inputs,
     )

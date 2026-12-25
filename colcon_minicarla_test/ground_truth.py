@@ -260,13 +260,15 @@ def trajectory_to_timed_poses(
         to_seconds(b.time_from_start) > to_seconds(a.time_from_start)
         for a, b in zip(points, points[1:])
     )
+    # Relative to the first point tracked, which need not be the trajectory's own first.
+    first_tfs = to_seconds(points[0].time_from_start)
     out = [_timed(points[0], start_time)]
     stopped = abs(points[0].longitudinal_velocity_mps) < min_speed_mps
     for prev, point in zip(points, points[1:]):
         if stopped:
             break
         if use_tfs:
-            t = start_time + to_seconds(point.time_from_start)
+            t = start_time + to_seconds(point.time_from_start) - first_tfs
         else:
             v = 0.5 * (abs(prev.longitudinal_velocity_mps) + abs(point.longitudinal_velocity_mps))
             ds = math.dist(

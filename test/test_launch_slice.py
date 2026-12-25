@@ -122,6 +122,17 @@ def test_plan_slice_inputs_output_and_order():
     assert report.internal == ["/path"]
 
 
+def test_every_topic_of_a_ground_truth_type_is_fed():
+    endpoints = _endpoints(
+        a=({"/planning/trajectory": [TRAJECTORY]}, {"/odom_a": [ODOMETRY], "/odom_b": [ODOMETRY]})
+    )
+    config, report = plan_slice([], [_component("a")], endpoints, None, DEFAULT_INPUTS)
+    assert config.inputs["odometry"].topic == "/odom_a"
+    assert config.extra_inputs["odom_b"].topic == "/odom_b"
+    assert config.input_copies == {"odom_b": "odometry"}
+    assert report.inputs["/odom_b"] == "ground truth (odometry)"
+
+
 def test_the_map_projector_info_is_sent_before_the_first_tick():
     info = "autoware_map_msgs/msg/MapProjectorInfo"
     endpoints = _endpoints(

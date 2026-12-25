@@ -131,6 +131,15 @@ def test_planner_to_polled_planner(downstream_intra_process):
             assert seen[-1] == 4.0 * 10, seen
 
 
+def test_an_input_is_copied_to_its_other_topics():
+    config = make_config(use_intra_process_comms=False)
+    config.input_copies = {"value": "polled"}
+    with PlannerAdapter(config) as planner:
+        output = planner.tick(planner.make_input(1.0, polled=Float64(data=4.0)))
+        assert output.extra["echo"].data == 8.0
+        assert not planner.tick(planner.make_input(1.1)).updated("echo")
+
+
 def test_startup_inputs_are_handled_before_the_first_tick():
     config = make_config(use_intra_process_comms=False)
     config.startup_inputs = {"value": Float64(data=3.0)}
