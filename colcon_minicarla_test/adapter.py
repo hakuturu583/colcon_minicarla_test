@@ -35,6 +35,7 @@ import logging
 import os
 import time
 from typing import Any
+from typing import Callable
 from typing import Mapping
 from typing import Optional
 from typing import Sequence
@@ -51,6 +52,7 @@ from .interfaces import OUTPUT_TYPES
 from .interfaces import PlanningInput
 from .interfaces import PlanningOutput
 from .interfaces import TRANSIENT_LOCAL_INPUTS
+from .interfaces import TickState
 from .interfaces import TopicSpec
 from .interfaces import to_seconds
 from .interfaces import to_time
@@ -58,10 +60,21 @@ from .interfaces import to_time
 _LOG = logging.getLogger(__name__)
 
 TopicRef = Union[str, TopicSpec]
+#: Makes an input's message for a tick; None sends nothing this tick.
+InputSource = Callable[[TickState], Optional[Any]]
+
+#: Every planner runs on the sim time published here.
+CLOCK = TopicSpec("/clock", Clock, reliable=False)
 
 
 class PlannerNotReadyError(RuntimeError):
     """The planners' topics did not connect to the test's before the setup timeout."""
+
+
+def parameter_args(name: str, value: Any) -> list[str]:
+    """``-p name:=value``, the value as the YAML the ROS command line reads."""
+    text = yaml.safe_dump(value, default_flow_style=True).strip()
+    return ["-p", f"{name}:={text.removesuffix('...').strip()}"]
 
 
 @dataclass
@@ -86,6 +99,9 @@ class ComponentConfig:
     #: A launch file's own remappings, in its order. ``remappings`` come first: ROS applies
     #: the first rule that matches, so they win over these.
     launch_remappings: Sequence[tuple[str, str]] = ()
+    #: Topics (with their types) it publishes only once it runs, which the graph does not show
+    #: when it is loaded.
+    late_topics: Mapping[str, str] = field(default_factory=dict)
 
     def ros_arguments(self) -> list[str]:
         args: list[str] = []
@@ -93,9 +109,7 @@ class ComponentConfig:
             args += ["--params-file", os.fspath(path)]
         args += list(self.launch_parameter_args)
         for key, value in {**self.parameters, "use_sim_time": True}.items():
-            text = yaml.safe_dump(value, default_flow_style=True).strip()
-            text = text.removesuffix("\n...").removesuffix("...").strip()
-            args += ["-p", f"{key}:={text}"]
+            args += parameter_args(key, value)
         for src, dst in [*self.remappings.items(), *self.launch_remappings]:
             args += ["-r", f"{src}:={dst}"]
         return args
@@ -122,16 +136,20 @@ class PlannerConfig:
     #: Planner-specific inputs and outputs (PlanningInput.extra / PlanningOutput.extra).
     extra_inputs: Mapping[str, TopicSpec] = field(default_factory=dict)
     extra_outputs: Mapping[str, TopicSpec] = field(default_factory=dict)
-    clock_topic: str = "/clock"
+    #: Makes the inputs (of ``extra_inputs``) that do not come from the simulator's ground truth.
+    #: Read by whoever builds the PlanningInput, not by :class:`PlannerAdapter`.
+    input_sources: Mapping[str, InputSource] = field(default_factory=dict)
+    #: Messages (of ``extra_inputs``) sent and handled once before the first tick, with no
+    #: ``/clock`` yet: what is there before Autoware plans, such as the map. Were the map to come
+    #: in a tick, a planner that subscribes to it and to its trigger would take the two in
+    #: whichever order its executor holds them, and plan in that tick or not.
+    startup_inputs: Mapping[str, Any] = field(default_factory=dict)
     #: The longest one executor may spin per tick (wall clock; a callback is never cut short).
     spin_max_duration_s: float = 1.0
     #: The longest the inputs of a tick may take to reach the planners' readers (wall clock).
     delivery_timeout_s: float = 1.0
     #: The longest setup may wait for every input and output topic to connect (wall clock).
     setup_timeout_s: float = 10.0
-    #: Inputs and outputs that must be connected before the first tick; None: all of them.
-    required_connections: Optional[Sequence[str]] = None
-    domain_id: Optional[int] = None
 
 
 def _resolve(name: str, ref: TopicRef, types: Mapping[str, str], publish: bool) -> TopicSpec:
@@ -189,21 +207,16 @@ class PlannerAdapter:
         from colcon_minicarla_test import _native as native
 
         cfg = self.config
-        domain_id = cfg.domain_id
-        if domain_id is None and os.environ.get("ROS_DOMAIN_ID"):
-            domain_id = int(os.environ["ROS_DOMAIN_ID"])
-        self._context = native.Context(["colcon_minicarla_test"], domain_id)
+        self._context = native.Context(["colcon_minicarla_test"])
         self._executors = {
             name: native.SingleThreadedExecutor(self._context) for name in cfg.execution_order
         }
         self._io_executor = native.SingleThreadedExecutor(self._context)
-        self._io = native.IoNode(self._context, "planning_scenario_test_io", False)
+        self._io = native.IoNode(self._context, "planning_scenario_test_io")
         self._io_executor.add_node(self._io.node_base())
         self._loader = native.ComponentLoader(self._context, "planning_scenario_test_container")
         try:
-            for spec in (TopicSpec(cfg.clock_topic, Clock, reliable=False),):
-                self._io.add_publisher(spec.topic, spec.type_name, 1, spec.reliable, False)
-            for spec in self._inputs.values():
+            for spec in [CLOCK, *self._inputs.values()]:
                 self._io.add_publisher(
                     spec.topic, spec.type_name, spec.depth, spec.reliable, spec.transient_local
                 )
@@ -225,6 +238,7 @@ class PlannerAdapter:
                     "loaded %s (%s) on executor %r", name, component.plugin, component.executor
                 )
             self._wait_connected()
+            self._step(cfg.startup_inputs)
         except BaseException:
             self.close()
             raise
@@ -246,10 +260,7 @@ class PlannerAdapter:
         A topic left unconnected is a remapping or a QoS that does not match: the test would
         otherwise run its whole scenario against a planner that never hears it.
         """
-        required = self.config.required_connections
-        pending = {
-            name for name in [*self._inputs, *self._outputs] if required is None or name in required
-        }
+        pending = {*self._inputs, *self._outputs}
         deadline = time.monotonic() + self.config.setup_timeout_s
         while pending and time.monotonic() < deadline:
             for name in list(pending):
@@ -288,9 +299,15 @@ class PlannerAdapter:
             self._collect(self._time)
         self._time = now
 
-        self._io.publish(self.config.clock_topic, serialize_message(Clock(clock=inputs.stamp)))
+        self._io.publish(CLOCK.topic, serialize_message(Clock(clock=inputs.stamp)))
+        self._step(inputs.messages())
+        updated = self._collect(now)
+        return self._output(inputs, updated)
+
+    def _step(self, messages: Mapping[str, Any]) -> None:
+        """Deliver the messages, then run every executor once, in order."""
         published = []
-        for name, msg in inputs.messages().items():
+        for name, msg in messages.items():
             if name not in self._inputs:
                 raise KeyError(f"no topic configured for input {name!r}")
             spec = self._inputs[name]
@@ -306,8 +323,6 @@ class PlannerAdapter:
             self._executors[name].spin_all(self.config.spin_max_duration_s)
             self.last_spin_s[name] = time.perf_counter() - start
         self._io_executor.spin_all(self.config.spin_max_duration_s)
-        updated = self._collect(now)
-        return self._output(inputs, updated)
 
     def _spin_all(self, max_duration_s: float) -> None:
         for name in self.config.execution_order:

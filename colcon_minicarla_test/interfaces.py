@@ -148,9 +148,6 @@ class PlanningOutput:
         """Whether ``name`` (a field or an extra output) was received during this tick."""
         return name in self.updated_fields
 
-    def get(self, name: str) -> Optional[Any]:
-        return self.extra.get(name) if name in self.extra else getattr(self, name, None)
-
     def age(self, name: str) -> Optional[float]:
         """Sim seconds since ``name`` was last received, or None if it never was."""
         if name not in self.received_at:

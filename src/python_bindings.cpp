@@ -41,7 +41,6 @@
 #include <cstring>
 #include <map>
 #include <memory>
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -74,7 +73,7 @@ public:
   // (tf2_ros::TransformListener's spin thread builds an executor on it, for one), so it must be
   // the one they are loaded into. One test session at a time per process; it may be
   // initialized again once shut down.
-  Context(const std::vector<std::string> & args, const std::optional<size_t> domain_id)
+  explicit Context(const std::vector<std::string> & args)
   : context_(rclcpp::contexts::get_global_default_context())
   {
     if (context_->is_valid()) {
@@ -87,9 +86,6 @@ public:
     }
     rclcpp::InitOptions options;
     options.auto_initialize_logging(true);
-    if (domain_id) {
-      options.set_domain_id(*domain_id);
-    }
     context_->init(static_cast<int>(argv.size()), argv.data(), options);
   }
 
@@ -102,7 +98,6 @@ public:
     }
   }
 
-  bool ok() const { return context_ && context_->is_valid(); }
   std::shared_ptr<rclcpp::Context> get() const { return context_; }
 
 private:
@@ -153,7 +148,6 @@ private:
 /// A composable node loaded through rclcpp_components.
 struct LoadedComponent
 {
-  std::string fully_qualified_name;
   rclcpp_components::NodeInstanceWrapper wrapper;
   std::shared_ptr<Executor> executor;
 };
@@ -209,12 +203,11 @@ public:
                              .use_clock_thread(false)
                              .arguments(args);
 
-      LoadedComponent component{"", factory->create_node_instance(options), executor};
+      LoadedComponent component{factory->create_node_instance(options), executor};
       const auto node = component.wrapper.get_node_base_interface();
-      component.fully_qualified_name = node->get_fully_qualified_name();
       executor->add_node(node);
       components_.push_back(std::move(component));
-      return components_.back().fully_qualified_name;
+      return node->get_fully_qualified_name();
     }
     std::string known;
     for (const auto & resource : resources) {
@@ -234,15 +227,6 @@ public:
     }
   }
 
-  std::vector<std::string> loaded() const
-  {
-    std::vector<std::string> names;
-    for (const auto & component : components_) {
-      names.push_back(component.fully_qualified_name);
-    }
-    return names;
-  }
-
 private:
   std::shared_ptr<rclcpp_components::ComponentManager> manager_;
   std::vector<LoadedComponent> components_;
@@ -252,7 +236,7 @@ private:
 class IoNode
 {
 public:
-  IoNode(const Context & context, const std::string & name, const bool use_intra_process_comms)
+  IoNode(const Context & context, const std::string & name)
   {
     node_ = std::make_shared<rclcpp::Node>(
       name, rclcpp::NodeOptions()
@@ -260,7 +244,7 @@ public:
               .use_global_arguments(false)
               .start_parameter_services(false)
               .start_parameter_event_publisher(false)
-              .use_intra_process_comms(use_intra_process_comms)
+              .use_intra_process_comms(false)
               .use_clock_thread(false));
   }
 
@@ -385,16 +369,12 @@ PYBIND11_MODULE(_native, m)
     std::shared_ptr<rclcpp::node_interfaces::NodeBaseInterface>>(m, "NodeBase");
 
   py::class_<Context, std::shared_ptr<Context>>(m, "Context")
-    .def(
-      py::init<const std::vector<std::string> &, std::optional<size_t>>(), py::arg("args"),
-      py::arg("domain_id") = py::none())
-    .def("shutdown", &Context::shutdown)
-    .def("ok", &Context::ok);
+    .def(py::init<const std::vector<std::string> &>(), py::arg("args"))
+    .def("shutdown", &Context::shutdown);
 
   py::class_<Executor, std::shared_ptr<Executor>>(m, "SingleThreadedExecutor")
     .def(py::init<const Context &>(), py::arg("context"))
     .def("add_node", &Executor::add_node)
-    .def("remove_node", &Executor::remove_node)
     .def("spin_some", &Executor::spin_some, py::arg("max_duration_s"))
     .def("spin_all", &Executor::spin_all, py::arg("max_duration_s"));
 
@@ -404,13 +384,10 @@ PYBIND11_MODULE(_native, m)
       "load", &ComponentLoader::load, py::arg("executor"), py::arg("package"), py::arg("plugin"),
       py::arg("node_name"), py::arg("node_namespace"), py::arg("arguments"),
       py::arg("use_intra_process_comms"))
-    .def("unload_all", &ComponentLoader::unload_all)
-    .def("loaded", &ComponentLoader::loaded);
+    .def("unload_all", &ComponentLoader::unload_all);
 
   py::class_<IoNode, std::shared_ptr<IoNode>>(m, "IoNode")
-    .def(
-      py::init<const Context &, const std::string &, bool>(), py::arg("context"), py::arg("name"),
-      py::arg("use_intra_process_comms"))
+    .def(py::init<const Context &, const std::string &>(), py::arg("context"), py::arg("name"))
     .def("node_base", &IoNode::node_base)
     .def(
       "add_publisher", &IoNode::add_publisher, py::arg("topic"), py::arg("type"), py::arg("depth"),

@@ -14,45 +14,91 @@
 
 # Add a closed-loop planning scenario test.
 #
-# The planners named by POLICY (a Python ``module:factory`` returning a
-# ``colcon_minicarla_test.carla_scenario.PlanningScenarioDriver``) drive the
-# ego of SCENARIO in the scenario framework's own runner (autoware_carla_scenario,
-# simulator backend from the scenario config), inside the pipx-managed scenario
-# environment. The test is skipped when that environment is not installed, and
-# fails when it is required (AUTOWARE_PLANNING_SCENARIO_REQUIRED=1) but missing.
+# The planners of a launch file drive the ego of SCENARIO in the scenario
+# framework's own runner (autoware_carla_scenario, simulator backend from the
+# scenario config), inside the scenario environment (install_scenario_env.sh).
+# The test is skipped when that environment is not installed, and fails when it
+# is required (AUTOWARE_PLANNING_SCENARIO_REQUIRED=1) but missing.
 #
 # add_planning_scenario_test(<name>
-#   POLICY <module:factory>
 #   SCENARIO <scenario config, e.g. stop_sign>
 #   [MAP <map config, e.g. town10hd_opt>]
-#   [PYTHONPATH <dir> ...]         where POLICY's module is (default: test/scenario)
-#   [ARGS <hydra override> ...]    further overrides
-#   [ENV <KEY=VALUE> ...]          environment of the scenario run
-#   [TIMEOUT <seconds>])           default 600
+#   LAUNCH_FILE <file>                  in the package's launch directory
+#   [LAUNCH_PACKAGE <package>]          default: this package
+#   [LAUNCH_ARGS <name>:=<value> ...]
+#   [GLOBAL_PARAM_FILES <file> ...]     given to every node, as the top-level launch does
+#   [INCLUDE_NODES <node> ...]          default: every node of the launch file
+#   [EXCLUDE_NODES <node> ...]
+#   [REMAPS <node>:<from>:=<to> ...]    over the launch file's
+#   [PARAMS <node>:<name>:=<value> ...] over the launch file's
+#   [OUTPUT_TOPIC <topic>]              default: the trajectory the slice ends in
+#   [MAP_SOURCE scenario|map_set]       see docs/design.md
+#   [ARGS <hydra override> ...]         further overrides
+#   [ENV <KEY=VALUE> ...]               environment of the scenario run
+#   [TIMEOUT <seconds>])                default 600
+#
+# LAUNCH_ARGS and GLOBAL_PARAM_FILES take launch substitutions:
+# "$(find-pkg-share my_vehicle_description)/config/vehicle_info.param.yaml".
+#
+# Planners that are not in a launch file are built in Python: give, instead of
+# LAUNCH_FILE and its options,
+#   POLICY <module:factory>       returns a colcon_minicarla_test.carla_scenario.PlanningScenarioDriver
+#   [PYTHONPATH <dir> ...]        where the module is (default: test/scenario)
 #
 # The run's output (result JSON, per-tick planner record, log, summary.json) is
 # in ${CMAKE_BINARY_DIR}/planning_scenario/<name>.
 function(add_planning_scenario_test name)
-  cmake_parse_arguments(PARSE_ARGV 1 pst "" "POLICY;SCENARIO;MAP;TIMEOUT" "PYTHONPATH;ARGS;ENV")
-  if(NOT pst_POLICY OR NOT pst_SCENARIO)
-    message(FATAL_ERROR "add_planning_scenario_test(${name}): POLICY and SCENARIO are required")
+  # Options passed on to colcon_minicarla_test.scenario_test, and their flags there.
+  set(slice_single LAUNCH_PACKAGE OUTPUT_TOPIC MAP_SOURCE)
+  set(slice_multi LAUNCH_ARGS GLOBAL_PARAM_FILES INCLUDE_NODES EXCLUDE_NODES REMAPS PARAMS)
+  cmake_parse_arguments(PARSE_ARGV 1 pst ""
+    "SCENARIO;MAP;TIMEOUT;LAUNCH_FILE;POLICY;${slice_single}"
+    "PYTHONPATH;ARGS;ENV;${slice_multi}")
+  if(pst_UNPARSED_ARGUMENTS)
+    message(FATAL_ERROR
+      "add_planning_scenario_test(${name}): unknown arguments ${pst_UNPARSED_ARGUMENTS}")
+  endif()
+  if(NOT pst_SCENARIO)
+    message(FATAL_ERROR "add_planning_scenario_test(${name}): SCENARIO is required")
+  endif()
+  if((pst_LAUNCH_FILE AND pst_POLICY) OR NOT (pst_LAUNCH_FILE OR pst_POLICY))
+    message(FATAL_ERROR
+      "add_planning_scenario_test(${name}): give either LAUNCH_FILE or POLICY")
   endif()
   if(NOT pst_TIMEOUT)
     set(pst_TIMEOUT 600)
   endif()
-  if(NOT pst_PYTHONPATH)
-    set(pst_PYTHONPATH "${CMAKE_CURRENT_SOURCE_DIR}/test/scenario")
-  endif()
-
   set(output_dir "${CMAKE_BINARY_DIR}/planning_scenario/${name}")
   set(result_file "${AMENT_TEST_RESULTS_DIR}/${PROJECT_NAME}/${name}.xunit.xml")
   set(cmd "${Python3_EXECUTABLE}" -m colcon_minicarla_test.scenario_test
-    --name "${name}" --policy "${pst_POLICY}"
+    --name "${name}"
     --output-dir "${output_dir}" --junit "${result_file}"
     --timeout "${pst_TIMEOUT}")
-  foreach(dir IN LISTS pst_PYTHONPATH)
-    list(APPEND cmd --pythonpath "${dir}")
-  endforeach()
+  if(pst_POLICY)
+    if(NOT pst_PYTHONPATH)
+      set(pst_PYTHONPATH "${CMAKE_CURRENT_SOURCE_DIR}/test/scenario")
+    endif()
+    list(APPEND cmd "--policy=${pst_POLICY}")
+    foreach(dir IN LISTS pst_PYTHONPATH)
+      list(APPEND cmd "--pythonpath=${dir}")
+    endforeach()
+  else()
+    if(NOT pst_LAUNCH_PACKAGE)
+      set(pst_LAUNCH_PACKAGE "${PROJECT_NAME}")
+    endif()
+    list(APPEND cmd "--launch-file=${pst_LAUNCH_FILE}")
+    # EXCLUDE_NODES a b -> --exclude-node=a --exclude-node=b
+    foreach(option IN LISTS slice_single slice_multi)
+      string(TOLOWER "${option}" flag)
+      string(REPLACE "_" "-" flag "${flag}")
+      if(option IN_LIST slice_multi)
+        string(REGEX REPLACE "s$" "" flag "${flag}")
+      endif()
+      foreach(value IN LISTS pst_${option})
+        list(APPEND cmd "--${flag}=${value}")
+      endforeach()
+    endforeach()
+  endif()
   foreach(item IN LISTS pst_ENV)
     list(APPEND cmd --env "${item}")
   endforeach()

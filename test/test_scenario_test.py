@@ -18,6 +18,7 @@ from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 
+from colcon_minicarla_test import LaunchSlice
 from colcon_minicarla_test import scenario_test
 import pytest
 
@@ -101,9 +102,11 @@ def test_a_single_run_reads_its_result(fake_python, tmp_path):
 
 def test_a_batch_passes_when_every_case_passes(fake_python, tmp_path):
     python = fake_python(_case(True, 29), _case(True, 39))
-    run = _run(python, tmp_path, "--multirun", "scenario=planning/stop_sign_sweep*")
+    run = _run(python, tmp_path, "scenario=planning/stop_sign_sweep*", "--multirun")
     assert run.passed, run.message
     assert run.message == "2/2 cases passed"
+    # Hydra refuses overrides on both sides of a flag.
+    assert run.command[3] == "--multirun"
     assert any(c.startswith("hydra.sweep.dir=") for c in run.command)
     assert not any(c.startswith("hydra.run.dir=") for c in run.command)
     assert [c["case"] for c in run.summary()["cases"]] == ["ego.spawn_s=29", "ego.spawn_s=39"]
@@ -141,3 +144,38 @@ def test_skipped(tmp_path):
     scenario_test.write_junit(path, None, "stop_sign", skipped="no environment")
     suite = ET.parse(path).getroot()
     assert suite.get("skipped") == "1" and suite.find("testcase/skipped") is not None
+
+
+def test_the_command_line_describes_the_slice():
+    args = scenario_test.make_parser().parse_args(
+        [
+            "--name=x",
+            "--output-dir=out",
+            "--launch-package=my_launch",
+            "--launch-file=planning.launch.xml",
+            "--launch-arg=is_simulation:=true",
+            "--exclude-node=mission_planner",
+            "--remap=smoother:~/input/trajectory:=/path",
+            "--param=smoother:stop.enabled:=false",
+            "--param=smoother:rate:=10.0",
+            "--",
+            "scenario=stop_sign",
+        ]
+    )
+    spec = scenario_test.slice_spec(args)
+    # What the policy builds from it.
+    slice_ = LaunchSlice(**json.loads(json.dumps(spec["slice"])))
+    assert (slice_.package, slice_.launch_file) == ("my_launch", "planning.launch.xml")
+    assert slice_.launch_arguments == {"is_simulation": "true"}
+    assert slice_.include is None and slice_.exclude == ["mission_planner"]
+    assert slice_.rewire == {"smoother": {"~/input/trajectory": "/path"}}
+    assert slice_.parameters == {"smoother": {"stop.enabled": False, "rate": 10.0}}
+    assert args.overrides == ["scenario=stop_sign"]
+
+
+@pytest.mark.parametrize("rule", ["--remap=~/input:=/path", "--param=rate:=1", "--launch-arg=x"])
+def test_a_malformed_rule_is_refused(rule):
+    with pytest.raises(SystemExit):
+        scenario_test.make_parser().parse_args(
+            ["--name=x", "--output-dir=out", "--launch-file=f", rule]
+        )

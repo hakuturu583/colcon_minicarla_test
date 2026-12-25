@@ -54,6 +54,9 @@ from nav_msgs.msg import Odometry
 from std_msgs.msg import Header
 from unique_identifier_msgs.msg import UUID
 
+from .interfaces import to_seconds
+from .interfaces import to_time
+
 MAP_FRAME = "map"
 BASE_LINK = "base_link"
 
@@ -61,8 +64,8 @@ BASE_LINK = "base_link"
 _OBJECT_NAMESPACE = uuid.UUID("6f0b8f4e-4c55-4d0e-9a53-6b1d3e0c9a11")
 
 
-def quaternion_from_yaw(yaw: float) -> Quaternion:
-    return Quaternion(x=0.0, y=0.0, z=math.sin(yaw / 2.0), w=math.cos(yaw / 2.0))
+def quat_xyzw(yaw: float) -> tuple[float, float, float, float]:
+    return (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
 
 
 def yaw_from_quaternion(q: Quaternion) -> float:
@@ -161,6 +164,8 @@ def predicted_objects(
     """Ground-truth objects with one constant-velocity path each, all with probability 1."""
     msg = PredictedObjects(header=Header(stamp=stamp, frame_id=MAP_FRAME))
     steps = max(1, int(round(horizon_s / time_step_s)))
+    step = to_time(time_step_s)
+    time_step = Duration(sec=step.sec, nanosec=step.nanosec)
     for actor in actors:
         obj = PredictedObject(
             object_id=object_uuid(actor.actor_id),
@@ -173,19 +178,19 @@ def predicted_objects(
         )
         kin = PredictedObjectKinematics()
         kin.initial_pose_with_covariance.pose = make_pose(
-            actor.x, actor.y, actor.z, _quat_xyzw(actor.yaw)
+            actor.x, actor.y, actor.z, quat_xyzw(actor.yaw)
         )
         # Twist in the object's own frame, as Autoware's trackers publish it.
         c, s = math.cos(actor.yaw), math.sin(actor.yaw)
         kin.initial_twist_with_covariance.twist.linear = Vector3(
             x=c * actor.vx + s * actor.vy, y=-s * actor.vx + c * actor.vy, z=actor.vz
         )
-        path = PredictedPath(time_step=_duration(time_step_s), confidence=1.0)
+        path = PredictedPath(time_step=time_step, confidence=1.0)
         for i in range(steps + 1):
             t = i * time_step_s
             path.path.append(
                 make_pose(
-                    actor.x + actor.vx * t, actor.y + actor.vy * t, actor.z, _quat_xyzw(actor.yaw)
+                    actor.x + actor.vx * t, actor.y + actor.vy * t, actor.z, quat_xyzw(actor.yaw)
                 )
             )
         kin.predicted_paths = [path]
@@ -195,35 +200,19 @@ def predicted_objects(
 
 
 def lanelet_route(
-    stamp: Time,
-    start_pose: Pose,
-    goal_pose: Pose,
-    preferred_ids: Sequence[int],
-    neighbors: Optional[Sequence[Sequence[int]]] = None,
-    uuid_seed: str = "route",
+    stamp: Time, start_pose: Pose, goal_pose: Pose, lanelet_ids: Sequence[int]
 ) -> LaneletRoute:
-    """Build a LaneletRoute over ``preferred_ids``, as the mission planner publishes it.
-
-    ``neighbors[i]`` lists the lanelets the ego may change into beside ``preferred_ids[i]``
-    (the preferred one is always among a segment's primitives).
-    """
+    """Build a LaneletRoute over ``lanelet_ids``, as the mission planner publishes it."""
     route = LaneletRoute(
         header=Header(stamp=stamp, frame_id=MAP_FRAME),
         start_pose=start_pose,
         goal_pose=goal_pose,
-        uuid=UUID(uuid=list(uuid.uuid5(_OBJECT_NAMESPACE, uuid_seed).bytes)),
+        uuid=object_uuid("route"),
         allow_modification=False,
     )
-    for i, preferred in enumerate(preferred_ids):
-        ids = [int(preferred), *[int(n) for n in (neighbors[i] if neighbors else ())]]
-        route.segments.append(
-            LaneletSegment(
-                preferred_primitive=LaneletPrimitive(id=int(preferred), primitive_type="lane"),
-                primitives=[
-                    LaneletPrimitive(id=i_, primitive_type="lane") for i_ in dict.fromkeys(ids)
-                ],
-            )
-        )
+    for lanelet_id in lanelet_ids:
+        lane = LaneletPrimitive(id=int(lanelet_id), primitive_type="lane")
+        route.segments.append(LaneletSegment(preferred_primitive=lane, primitives=[lane]))
     return route
 
 
@@ -268,7 +257,7 @@ def trajectory_to_timed_poses(
     if not points:
         return []
     use_tfs = all(
-        _seconds(b.time_from_start) > _seconds(a.time_from_start)
+        to_seconds(b.time_from_start) > to_seconds(a.time_from_start)
         for a, b in zip(points, points[1:])
     )
     out = [_timed(points[0], start_time)]
@@ -277,7 +266,7 @@ def trajectory_to_timed_poses(
         if stopped:
             break
         if use_tfs:
-            t = start_time + _seconds(point.time_from_start)
+            t = start_time + to_seconds(point.time_from_start)
         else:
             v = 0.5 * (abs(prev.longitudinal_velocity_mps) + abs(point.longitudinal_velocity_mps))
             ds = math.dist(
@@ -325,16 +314,3 @@ def _resample(poses: list[TimedPose], dt: float) -> list[TimedPose]:
 def _timed(point, t: float) -> TimedPose:
     p = point.pose.position
     return TimedPose(t, p.x, p.y, p.z, yaw_from_quaternion(point.pose.orientation))
-
-
-def _quat_xyzw(yaw: float) -> tuple[float, float, float, float]:
-    return (0.0, 0.0, math.sin(yaw / 2.0), math.cos(yaw / 2.0))
-
-
-def _duration(seconds: float) -> Duration:
-    sec = int(seconds // 1)
-    return Duration(sec=sec, nanosec=int(round((seconds - sec) * 1e9)))
-
-
-def _seconds(d) -> float:
-    return d.sec + d.nanosec * 1e-9

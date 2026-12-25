@@ -26,8 +26,11 @@ what ``add_planning_scenario_test()`` (CMake) and the ``planning_scenario`` pyte
 Command line (``ament_add_test`` runs it, see ``cmake/add_planning_scenario_test.cmake``)::
 
     python3 -m colcon_minicarla_test.scenario_test --name stop_sign \\
-        --policy stop_line_pipeline:driver --pythonpath <dir> \\
+        --launch-package my_launch --launch-file planning.launch.xml \\
+        --exclude-node mission_planner \\
         --output-dir <dir> --junit <file.xml> -- scenario=stop_sign map=...
+
+``--policy module:factory --pythonpath <dir>`` runs planners built in Python instead.
 """
 
 from __future__ import annotations
@@ -45,14 +48,17 @@ import time
 from typing import Any
 from typing import Optional
 from typing import Sequence
-from xml.sax.saxutils import escape
+import xml.etree.ElementTree as ET
 
+import yaml
+
+from .launch_slice import SLICE_ENV
 from .run_slot import take_slot
 
 #: Where ``scripts/install_scenario_env.sh`` puts the scenario environment.
 DEFAULT_VENV = "~/.local/share/colcon_minicarla_test/venv"
-#: The venv name of an environment made with ``pipx install autoware-carla-scenario``.
-PIPX_VENV_NAME = "autoware-carla-scenario"
+#: The policy that runs the slice given on the command line.
+SLICE_POLICY = "colcon_minicarla_test.carla_scenario:slice_from_env"
 #: Overrides every scenario test passes; ``+planning_test=default`` ships in autoware_eval_scenarios.
 DEFAULT_OVERRIDES = ("+planning_test=default",)
 #: Where a batch (``--multirun``) writes under the output directory: it has to start empty.
@@ -71,29 +77,16 @@ class ScenarioEnvironmentMissing(RuntimeError):
 def find_scenario_python() -> Path:
     """Find the Python of the scenario environment.
 
-    ``AUTOWARE_PLANNING_SCENARIO_PYTHON`` names it directly; otherwise :data:`DEFAULT_VENV`,
-    then a pipx venv ``autoware-carla-scenario`` under ``$PIPX_HOME`` or pipx's defaults.
+    ``AUTOWARE_PLANNING_SCENARIO_PYTHON`` names it directly; otherwise it is :data:`DEFAULT_VENV`.
     """
     explicit = os.environ.get("AUTOWARE_PLANNING_SCENARIO_PYTHON")
-    if explicit:
-        path = Path(explicit)
-        if not path.exists():
-            raise ScenarioEnvironmentMissing(
-                f"AUTOWARE_PLANNING_SCENARIO_PYTHON={path} does not exist"
-            )
-        return path
-    pipx_homes = [os.environ.get("PIPX_HOME"), "~/.local/share/pipx", "~/.local/pipx", "/opt/pipx"]
-    venvs = [DEFAULT_VENV, *(f"{home}/venvs/{PIPX_VENV_NAME}" for home in pipx_homes if home)]
-    tried = []
-    for venv in venvs:
-        python = Path(venv).expanduser() / "bin" / "python"
-        tried.append(str(python))
-        if python.exists():
-            return python
-    raise ScenarioEnvironmentMissing(
-        "no scenario environment; install it with "
-        "`ros2 run colcon_minicarla_test install_scenario_env.sh` (tried: " + ", ".join(tried) + ")"
-    )
+    python = Path(explicit or f"{DEFAULT_VENV}/bin/python").expanduser()
+    if not python.exists():
+        raise ScenarioEnvironmentMissing(
+            f"no scenario environment at {python}; install it with "
+            "`ros2 run colcon_minicarla_test install_scenario_env.sh`"
+        )
+    return python
 
 
 def _site_packages(python: Path) -> str:
@@ -193,7 +186,6 @@ def run_planning_scenario(
     pythonpath: Sequence[str] = (),
     env: Optional[dict[str, str]] = None,
     timeout_s: float = 600.0,
-    domain_id: Optional[int] = None,
     python: Optional[Path] = None,
 ) -> ScenarioRun:
     """Run one scenario with *policy* (``module:factory``) driving the ego.
@@ -201,7 +193,7 @@ def run_planning_scenario(
     *overrides* are Hydra overrides (``scenario=...``, ``map=...``); ``ego.entity``,
     ``driver.policy`` and ``hydra.run.dir`` are set here, after :data:`DEFAULT_OVERRIDES`.
     The simulator's ports and the ROS domain are a slot of the run's own
-    (:mod:`~colcon_minicarla_test.run_slot`), unless *overrides* or *domain_id* name them.
+    (:mod:`~colcon_minicarla_test.run_slot`), unless *overrides* or *env* name them.
     *pythonpath* is where *policy*'s module is.
     """
     python = python or find_scenario_python()
@@ -218,7 +210,8 @@ def run_planning_scenario(
     )
     run_env["PLANNING_SCENARIO_LOG"] = str(output_dir / "planning.jsonl")
     run_env.setdefault("PYTHONUNBUFFERED", "1")
-    overrides = [*DEFAULT_OVERRIDES, *overrides]
+    # The flags (--multirun) first: Hydra's command line takes its overrides as one unbroken list.
+    overrides = sorted([*DEFAULT_OVERRIDES, *overrides], key=lambda o: not o.startswith("-"))
     if not any(o.startswith("ego.entity=") for o in overrides):
         overrides.append("ego.entity=carla_driver")
     batch_dir = output_dir / BATCH_SUBDIR if is_multirun(overrides) else None
@@ -232,7 +225,7 @@ def run_planning_scenario(
     ]
     log_path = output_dir / "scenario.log"
     with take_slot() as slot, open(log_path, "w", encoding="utf-8") as log:
-        run_env["ROS_DOMAIN_ID"] = str(slot.domain_id if domain_id is None else domain_id)
+        run_env["ROS_DOMAIN_ID"] = str(slot.domain_id)
         run_env.update(env or {})
         for key, port in (
             ("server.port", slot.server_port),
@@ -279,71 +272,134 @@ def run_planning_scenario(
     return run
 
 
-def _attr(text: str) -> str:
-    return escape(text, {chr(34): "&quot;"})
-
-
 def write_junit(path: Path, run: Optional[ScenarioRun], name: str, skipped: str = "") -> None:
     """The format ``ament_add_test``'s RESULT_FILE expects.
 
-    One ``<testcase>`` per scenario, or per case of a batch (``name[case]``).
+    One ``<testcase>`` per scenario, or per case of a batch (``name[case]``). ``run`` is None
+    for a skipped test.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    seconds = f"{run.wall_time_s:.3f}" if run else "0"
-    tail = ""
-    if run is not None and not run.passed and run.log_path and run.log_path.exists():
-        tail = "\n".join(run.log_path.read_text(errors="replace").splitlines()[-60:])
-    # (name, failure message or None, sim seconds)
-    cases: list[tuple[str, Optional[str], str]] = []
-    if run is not None and run.cases:
-        for case in run.cases:
-            failure = None if case.get("passed") else str(case.get("message", ""))
-            sim = case.get("elapsed_seconds")
-            cases.append((f"{name}[{case_label(case)}]", failure, f"{sim or 0:.3f}"))
-    elif run is not None:
-        cases.append((name, None if run.passed else run.message, seconds))
-    else:
-        cases.append((name, None, "0"))
-    out = ""
-    if run is not None:
-        out = f"<system-out>{escape(json.dumps(run.summary(), indent=2))}</system-out>"
-    body = []
-    for i, (case_name, failure, case_seconds) in enumerate(cases):
-        inner = f'<skipped message="{_attr(skipped)}"/>' if skipped else ""
-        if failure is not None:
-            inner = f'<failure message="{_attr(failure)}">{escape(tail)}</failure>'
-        body.append(
-            f'<testcase classname="planning_scenario" name="{escape(case_name)}" '
-            f'time="{case_seconds}">{inner}{out if i == 0 else ""}</testcase>'
+    # (name, failure message or None, seconds)
+    cases: list[tuple[str, Optional[str], float]] = [
+        (
+            f"{name}[{case_label(case)}]",
+            None if case.get("passed") else str(case.get("message", "")),
+            case.get("elapsed_seconds") or 0.0,
         )
-    # A batch that left no result (or a run that failed outside its cases) fails as a whole.
-    if run is not None and not run.passed and all(failure is None for _, failure, _ in cases):
-        body = [
-            f'<testcase classname="planning_scenario" name="{escape(name)}" time="{seconds}">'
-            f'<failure message="{_attr(run.message)}">{escape(tail)}</failure>{out}</testcase>'
-        ]
-    failures = sum("<failure" in case for case in body)
-    path.write_text(
-        '<?xml version="1.0" encoding="UTF-8"?>\n'
-        f'<testsuite name="planning_scenario" tests="{len(body)}" failures="{failures}" '
-        f'errors="0" skipped="{int(bool(skipped))}" time="{seconds}">'
-        + "".join(body)
-        + "</testsuite>\n",
-        encoding="utf-8",
+        for case in (run.cases if run else None) or []
+    ]
+    wall_time_s = run.wall_time_s if run else 0.0
+    passed = run is None or run.passed
+    # A single run, and a batch that failed outside its cases, is one case.
+    if not cases or (not passed and all(failure is None for _, failure, _ in cases)):
+        cases = [(name, None if passed else run.message, wall_time_s)]
+    tail = ""
+    if not passed and run.log_path and run.log_path.exists():
+        tail = "\n".join(run.log_path.read_text(errors="replace").splitlines()[-60:])
+
+    suite = ET.Element(
+        "testsuite",
+        name="planning_scenario",
+        tests=str(len(cases)),
+        failures=str(sum(failure is not None for _, failure, _ in cases)),
+        errors="0",
+        skipped=str(int(bool(skipped))),
+        time=f"{wall_time_s:.3f}",
     )
+    for case_name, failure, seconds in cases:
+        case = ET.SubElement(
+            suite, "testcase", classname="planning_scenario", name=case_name, time=f"{seconds:.3f}"
+        )
+        if failure is not None:
+            ET.SubElement(case, "failure", message=failure).text = _xml_text(tail)
+        elif skipped:
+            ET.SubElement(case, "skipped", message=skipped)
+    if run is not None:
+        ET.SubElement(suite[0], "system-out").text = json.dumps(run.summary(), indent=2)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ET.ElementTree(suite).write(path, encoding="utf-8", xml_declaration=True)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def _xml_text(text: str) -> str:
+    """Drop the control characters XML cannot hold (a log's terminal colours)."""
+    return "".join(c for c in text if c >= " " or c in "\n\t")
+
+
+def _pair(text: str) -> tuple[str, str]:
+    """``name:=value``."""
+    name, separator, value = text.partition(":=")
+    if not (name and separator):
+        raise argparse.ArgumentTypeError(f"{text!r} is not <name>:=<value>")
+    return name, value
+
+
+def _node_pair(text: str) -> tuple[str, str, str]:
+    """``node:name:=value``, as ROS's own node-specific rules."""
+    left, value = _pair(text)
+    node, separator, name = left.partition(":")
+    if not (node and separator and name):
+        raise argparse.ArgumentTypeError(f"{text!r} is not <node>:<name>:=<value>")
+    return node, name, value
+
+
+def _by_node(rules: Sequence[tuple[str, str, Any]]) -> dict[str, dict[str, Any]]:
+    nodes: dict[str, dict[str, Any]] = {}
+    for node, name, value in rules:
+        nodes.setdefault(node, {})[name] = value
+    return nodes
+
+
+def slice_spec(args: argparse.Namespace) -> dict[str, Any]:
+    """The command line's slice: the arguments of a LaunchSlice and of its driver."""
+    return {
+        "slice": {
+            "package": args.launch_package,
+            "launch_file": args.launch_file,
+            "launch_arguments": dict(args.launch_arg),
+            "global_parameter_files": args.global_param_file,
+            "include": args.include_node or None,
+            "exclude": args.exclude_node,
+            "rewire": _by_node(args.remap),
+            "parameters": _by_node([(n, k, yaml.safe_load(v)) for n, k, v in args.param]),
+            "output_topic": args.output_topic,
+        },
+        "driver": {"map_source": args.map_source},
+    }
+
+
+def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--name", required=True)
-    parser.add_argument("--policy", required=True, help="module:factory building the driver")
-    parser.add_argument("--pythonpath", action="append", default=[])
+    planners = parser.add_mutually_exclusive_group(required=True)
+    planners.add_argument("--launch-file", help="launch file to cut the planners out of")
+    planners.add_argument("--policy", help="module:factory building the driver in Python")
+    parser.add_argument("--pythonpath", action="append", default=[], help="of --policy")
+    cut = parser.add_argument_group("slice", "what --launch-file runs")
+    cut.add_argument("--launch-package", help="the package that installs the launch file")
+
+    def rule(flag: str, metavar: str, kind: Any = str) -> None:
+        cut.add_argument(flag, action="append", default=[], metavar=metavar, type=kind)
+
+    rule("--launch-arg", "NAME:=VALUE", _pair)
+    rule("--global-param-file", "FILE")
+    rule("--include-node", "NODE")
+    rule("--exclude-node", "NODE")
+    rule("--remap", "NODE:FROM:=TO", _node_pair)
+    rule("--param", "NODE:NAME:=VALUE", _node_pair)
+    cut.add_argument("--output-topic")
+    cut.add_argument("--map-source", choices=("scenario", "map_set"), default="scenario")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--junit", type=Path)
     parser.add_argument("--timeout", type=float, default=600.0)
     parser.add_argument("--env", action="append", default=[], metavar="KEY=VALUE")
     parser.add_argument("overrides", nargs="*", help="Hydra overrides for the scenario run")
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = make_parser()
     args = parser.parse_args(argv)
+    if args.launch_file and not args.launch_package:
+        parser.error("--launch-file needs --launch-package")
     try:
         python = find_scenario_python()
     except ScenarioEnvironmentMissing as missing:
@@ -356,9 +412,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             write_junit(args.junit, None, args.name, skipped=str(missing))
         return 0
     env = dict(item.split("=", 1) for item in args.env)
+    if args.launch_file:
+        env[SLICE_ENV] = json.dumps(slice_spec(args))
     run = run_planning_scenario(
         args.name,
-        args.policy,
+        args.policy or SLICE_POLICY,
         args.overrides,
         args.output_dir,
         pythonpath=args.pythonpath,

@@ -20,7 +20,7 @@ trajectory and judges the run with the scenario framework's evaluators.
  ┌──────────────────────────────────────────────────────────────────────────────────────┐
  │ autoware_carla_scenario runner (Hydra config, mini-carla / CARLA, evaluators)        │
  │   └─ carla_driver ego, transport=direct                                              │
- │        └─ driver.policy = <pkg>/test/scenario/<module>.py:<factory>                 │
+ │        └─ driver.policy = the launch file slice of the CMake call, or POLICY       │
  │             PlanningScenarioDriver (colcon_minicarla_test.carla_scenario)        │
  │               ground truth ─► PlanningInput ─► PlannerAdapter.tick() ─► PlanningOutput│
  │                                                  │                     │             │
@@ -52,6 +52,12 @@ runs them. There is no custom container, executor, scheduler, service or message
 4. spins the I/O executor and returns the latest message of every output, with which of
    them were updated in this tick (`PlanningOutput.updated()`, `age()`).
 
+Before the first tick, with no `/clock` yet, `PlannerConfig.startup_inputs` are delivered and
+handled the same way: the map projector info, on which the map loader publishes the map. A
+planner that subscribes to both the map and its trigger (motion_velocity_planner) handles two
+messages waiting in one spin in an order rclcpp does not define; with the map in the first tick,
+it planned in that tick in some runs and in the next one in others.
+
 Nothing runs between ticks: `test_no_tick_no_work` checks that a planner whose timer is due
 publishes nothing until the next `tick()`.
 
@@ -82,7 +88,7 @@ the OpenDRIVE frame; `map = local + (MapManager.mgrs_offset, MapManager.z_offset
 
 ### Where the map comes from
 
-`ScenarioDriverConfig.map_source` picks the Lanelet2 map the planners load and routes are
+`MAP_SOURCE` (`ScenarioDriverConfig.map_source`) picks the Lanelet2 map the planners load and routes are
 matched on:
 
 - `"scenario"` (default): the file the scenario's `MapManager` loaded, in its own frame
@@ -96,9 +102,9 @@ matched on:
 
 ```bash
 python3 -m colcon_minicarla_test.scenario_test --name stop_sign_on_opendrive \
-  --output-dir <out> --pythonpath <dir of core_planning_slices.py> \
-  --policy core_planning_slices:behavior_on_map_set \
-  scenario=... map=... map.lanelet2_path=null driver.map_dir=<dir>
+  --output-dir <out> --map-source map_set \
+  --launch-package <package> --launch-file <file> --exclude-node mission_planner \
+  -- scenario=... map=... map.lanelet2_path=null driver.map_dir=<dir>
 ```
 
 The scenario environment needs roadgen 0.47.2 or later for it (`autoware-carla-scenario[map]`).
@@ -174,23 +180,30 @@ with PlannerAdapter(config) as planner:
 `CMakeLists.txt`, in `if(BUILD_TESTING)`:
 
 ```cmake
-add_planning_scenario_test(planning_scenario_stop_sign
-  POLICY core_planning_slices:behavior  # test/scenario/core_planning_slices.py
-  SCENARIO stop_sign                    # from autoware_eval_scenarios
+add_planning_scenario_test(rule_based_stop_sign
+  SCENARIO stop_sign
   MAP town10hd_opt
+  LAUNCH_FILE planning.launch.xml
+  LAUNCH_ARGS is_simulation:=true
+  GLOBAL_PARAM_FILES
+    "$(find-pkg-share sample_vehicle_description)/config/vehicle_info.param.yaml"
+  EXCLUDE_NODES mission_planner  # the scenario gives the route
   TIMEOUT 300
 )
 ```
 
-The policy module builds a `PlanningScenarioDriver`, from a slice of a launch file (below) or
-from a `PlannerConfig` factory that is given the scenario's Lanelet2 map path.
+The options say what to cut out of the launch file (next section). Planners that are not in a
+launch file are built in Python instead: `POLICY <module>:<factory>` names a function of
+`test/scenario/<module>.py` that returns a `PlanningScenarioDriver`, from a `PlannerConfig`
+factory that is given the scenario's Lanelet2 map path, or from a `LaunchSlice` with the options
+CMake does not have (`plugins`, `providers`, `default_inputs`).
 The test writes a JUnit result (`<name>.xunit.xml`) and, in
 `build/<pkg>/planning_scenario/<name>/`, the scenario's result JSON, a per-tick planner
 record (`planning.jsonl`: what updated, spin time per planner, the plan's speeds) and a
 `summary.json`.
 
-A sweep runs as a batch: pass `--multirun` with the overrides that pick its cases
-(`ARGS --multirun`). The batch writes to `batch/` under the output directory, and the test
+A sweep runs as a batch: pass `--multirun` and a pattern as the scenario
+(`SCENARIO stop_sign* ARGS --multirun` runs the four cases of the scenario's own sweep). The batch writes to `batch/` under the output directory, and the test
 reads its `batch_results.json`. It passes when there is at least one case and every case
 passes. The JUnit result has one `<testcase>` per case, `<name>[<the case's overrides>]`.
 
@@ -207,21 +220,23 @@ they are deployed. A slice cuts some nodes out of a real launch file and runs th
 the launch file's own parameters and remappings, so the launch file stays the one
 description of the planners:
 
-```python
-from colcon_minicarla_test.carla_scenario import slice_driver
-from colcon_minicarla_test.launch_slice import LaunchSlice
-
-def behavior():
-    return slice_driver(LaunchSlice(
-        "autoware_core_planning", "autoware_core_planning.launch.xml",
-        launch_arguments={"vehicle_param_file": VEHICLE_INFO, "is_simulation": "true"},
-        global_parameter_files=[VEHICLE_INFO],          # as autoware_global_parameter_loader
-        include=["path_generator", "behavior_velocity_planner",
-                 "path_to_trajectory_converter", "velocity_smoother"],
-        # motion_velocity_planner is cut out: the smoother reads the converted path instead
-        rewire={"velocity_smoother": {"~/input/trajectory": ".../path_optimizer/trajectory"}},
-    ))
+```cmake
+add_planning_scenario_test(core_behavior_stop_sign
+  SCENARIO stop_sign
+  MAP town10hd_opt
+  LAUNCH_PACKAGE autoware_core_planning
+  LAUNCH_FILE autoware_core_planning.launch.xml
+  LAUNCH_ARGS is_simulation:=true "vehicle_param_file:=${vehicle_info}"
+  GLOBAL_PARAM_FILES "${vehicle_info}"  # as autoware_global_parameter_loader
+  INCLUDE_NODES
+    path_generator behavior_velocity_planner path_to_trajectory_converter velocity_smoother
+  # motion_velocity_planner is cut out: the smoother reads the converted path instead
+  REMAPS "velocity_smoother:~/input/trajectory:=.../path_optimizer/trajectory"
+)
 ```
+
+`scenario_test` hands these to the policy in the scenario's process as JSON
+(`PLANNING_SCENARIO_SLICE`), where they become a `LaunchSlice`.
 
 1. **Read** (`read_launch`): the launch file is evaluated as `ros2 launch` would (arguments,
    groups, namespaces, includes, conditions), but nothing is started. A `<node>` becomes
@@ -230,10 +245,10 @@ def behavior():
    (`resolve_plugin`). A `<node>` is a process with intra-process comms off, and is loaded
    that way. An argument whose default cannot be evaluated (the uninstalled mission
    planner's) is an error only for the nodes that use it.
-2. **Cut**: `include` / `exclude` by node name; `rewire` prepends remappings (ROS applies the
-   first matching rule) to bypass a cut-out node; `parameters` override per node.
+2. **Cut**: `INCLUDE_NODES` / `EXCLUDE_NODES` by node name; `REMAPS` prepends remappings (ROS
+   applies the first matching rule) to bypass a cut-out node; `PARAMS` override per node.
 3. **Discover** (`discover_endpoints`): the slice and its providers (Autoware's Lanelet2 map
-   loader, from the scenario's map) are loaded once and the ROS graph gives what each node
+   loader, from the scenario's map) are loaded once (once per batch, too) and the ROS graph gives what each node
    publishes and subscribes to.
 4. **Plan** (`plan_slice`): a topic the slice reads and none of it publishes is an input.
    The ground truth feeds those of its types (odometry, acceleration, objects, route), a
@@ -256,7 +271,7 @@ slice: /map/lanelet2_map_loader -> .../path_generator -> .../behavior_velocity_p
 ```
 
 This package tests itself on two slices of Autoware Core's launch file
-(`test/scenario/core_planning_slices.py`): `lane_driving` (everything but the mission
+(`CMakeLists.txt`): `lane_driving` (everything but the mission
 planner) and `behavior` (motion_velocity_planner cut out). A launch file in another
 repository (autoware_launch) is sliced the same way.
 
@@ -318,7 +333,7 @@ JerkFiltered smoother): 10.6 s of simulated time in 22.6 s of wall time (211 tic
 
 - A scenario placed by lanelet ids runs on one Lanelet2 map only: roadgen's ids are not
   the published map's.
-- A provider topic created only once the provider runs is declared (`provided_topics`:
+- A provider topic created only once the provider runs is declared (`ComponentConfig.late_topics`:
   `/map/vector_map`), since discovery does not see it.
 
 ## Proposed framework extension

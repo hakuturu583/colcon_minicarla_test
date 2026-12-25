@@ -58,12 +58,18 @@ from ament_index_python.packages import get_package_prefix
 from ament_index_python.packages import get_package_share_directory
 
 from .adapter import ComponentConfig
+from .adapter import InputSource
 from .adapter import PlannerConfig
+from .adapter import parameter_args
 from .interfaces import INPUT_TYPES
+from .interfaces import OUTPUT_TYPES
 from .interfaces import TickState
 from .interfaces import TopicSpec
 
 _LOG = logging.getLogger(__name__)
+
+#: Carries a slice given on scenario_test's command line to the policy that runs it.
+SLICE_ENV = "PLANNING_SCENARIO_SLICE"
 
 #: Topics every node has; never a slice's input or output.
 _INFRASTRUCTURE_TOPICS = frozenset({"/rosout", "/parameter_events", "/clock"})
@@ -71,7 +77,7 @@ _INFRASTRUCTURE_TOPICS = frozenset({"/rosout", "/parameter_events", "/clock"})
 GROUND_TRUTH_INPUTS: dict[str, str] = {
     INPUT_TYPES[name]: name for name in ("odometry", "acceleration", "predicted_objects", "route")
 }
-TRAJECTORY_TYPE = "autoware_planning_msgs/msg/Trajectory"
+TRAJECTORY_TYPE = OUTPUT_TYPES["trajectory"]
 
 
 # -- reading the launch file -------------------------------------------------------------------
@@ -91,6 +97,8 @@ class LaunchNode:
     parameter_args: list[str] = field(default_factory=list)
     remappings: list[tuple[str, str]] = field(default_factory=list)
     use_intra_process_comms: bool = False
+    #: Why the launch file does not give all of it; an error only if a slice picks the node.
+    error: Optional[str] = None
 
     @property
     def fully_qualified_name(self) -> str:
@@ -112,6 +120,8 @@ def read_launch(
     Arguments, groups, namespaces, includes and conditions are evaluated as ``ros2 launch``
     would. An argument whose default cannot be evaluated (a package that is not installed)
     is left unresolved: that is an error only for the nodes that use it.
+    ``launch_arguments`` and ``global_parameter_files`` may hold launch substitutions, as in a
+    launch file (``$(find-pkg-share my_package)/config/x.yaml``).
 
     ``global_parameter_files`` go to every node first, as Autoware's top-level launch gives
     them (``global_params``: the vehicle info) through autoware_global_parameter_loader.
@@ -123,10 +133,11 @@ def read_launch(
     if not os.path.isabs(path):
         path = os.path.join(get_package_share_directory(package), "launch", launch_file)
     context = LaunchContext()
-    context.launch_configurations.update(dict(launch_arguments or {}))
+    for name, value in (launch_arguments or {}).items():
+        context.launch_configurations[name] = _substitute(value, context)
     if global_parameter_files:
         context.launch_configurations["global_params"] = [
-            os.fspath(p) for p in global_parameter_files
+            _substitute(os.fspath(p), context) for p in global_parameter_files
         ]
     description = AnyLaunchDescriptionSource(path).get_launch_description(context)
     nodes: list[LaunchNode] = []
@@ -134,10 +145,28 @@ def read_launch(
     return nodes
 
 
+def _substitute(text: str, context: Any) -> str:
+    if "$(" not in text:
+        return text
+    from launch.frontend import Parser
+    from launch.frontend.parse_substitution import parse_substitution
+    from launch.utilities import perform_substitutions
+
+    # Registers the substitutions other packages add, find-pkg-share among them.
+    Parser.load_launch_extensions()
+    return perform_substitutions(context, parse_substitution(text))
+
+
+class _Unresolved:
+    """The value of a launch argument that cannot be evaluated: not a string, so using it raises."""
+
+
 def _walk(entities: Iterable[Any], context: Any, nodes: list[LaunchNode]) -> None:
     from launch import Action
     from launch.actions import DeclareLaunchArgument
     from launch.actions import ExecuteProcess
+    from launch.actions import SetLaunchConfiguration
+    from launch.utilities import perform_substitutions
     from launch_ros.actions import ComposableNodeContainer
     from launch_ros.actions import LoadComposableNodes
     from launch_ros.actions import Node
@@ -146,19 +175,27 @@ def _walk(entities: Iterable[Any], context: Any, nodes: list[LaunchNode]) -> Non
         if isinstance(entity, Action) and entity.condition is not None:
             if not entity.condition.evaluate(context):
                 continue
-        if isinstance(entity, DeclareLaunchArgument):
+        if isinstance(entity, (DeclareLaunchArgument, SetLaunchConfiguration)):
             try:
                 entity.visit(context)
             except Exception as error:  # noqa: B902 (any substitution failure)
-                context.launch_configurations[entity.name] = f"<unresolved {entity.name}: {error}>"
+                name = entity.name
+                if not isinstance(name, str):
+                    name = perform_substitutions(context, name)
+                _LOG.info("launch: argument %s is unresolved: %s", name, error)
+                context.launch_configurations[name] = _Unresolved()
             continue
-        if isinstance(entity, ComposableNodeContainer):
-            descriptions = entity._ComposableNodeContainer__composable_node_descriptions or []
-            nodes.extend(_composable(d, context) for d in descriptions)
-            continue
-        if isinstance(entity, LoadComposableNodes):
-            descriptions = entity._LoadComposableNodes__composable_node_descriptions or []
-            nodes.extend(_composable(d, context) for d in descriptions)
+        if isinstance(entity, (ComposableNodeContainer, LoadComposableNodes)):
+            # launch_ros has no public accessor for them.
+            owner = (
+                "ComposableNodeContainer"
+                if isinstance(entity, ComposableNodeContainer)
+                else "LoadComposableNodes"
+            )
+            for description in getattr(entity, f"_{owner}__composable_node_descriptions") or []:
+                condition = description.condition()
+                if condition is None or condition.evaluate(context):
+                    nodes.append(_composable(description, context))
             continue
         if isinstance(entity, Node):
             node = _process_node(entity, context)
@@ -174,40 +211,41 @@ def _walk(entities: Iterable[Any], context: Any, nodes: list[LaunchNode]) -> Non
 
 
 def _process_node(action: Any, context: Any) -> Optional[LaunchNode]:
-    try:
-        action._perform_substitutions(context)
-    except Exception as error:  # noqa: B902
-        _LOG.warning("launch: cannot evaluate node %s: %s", action.node_name, error)
-        return None
-    args: list[str] = []
-    for argument, is_file in action._Node__expanded_parameter_arguments or []:
-        args += ["--params-file", argument] if is_file else ["-p", argument]
     from launch.utilities import perform_substitutions
 
-    return LaunchNode(
-        package=perform_substitutions(context, action.node_package),
-        executable=perform_substitutions(context, action.node_executable),
-        name=action._Node__expanded_node_name,
-        namespace=action._Node__expanded_node_namespace or "/",
-        parameter_args=args,
-        remappings=list(action._Node__expanded_remappings or []),
-        # A process: rclcpp's default, intra-process off.
-        use_intra_process_comms=False,
-    )
+    error: Optional[str] = None
+    try:
+        # What Node.execute() does first; the public way to it also starts the process.
+        action._perform_substitutions(context)
+    except Exception as failure:  # noqa: B902 (any substitution failure)
+        unresolved = [
+            n for n, v in context.launch_configurations.items() if isinstance(v, _Unresolved)
+        ]
+        error = f"{failure} (unresolved launch arguments: {unresolved})"
+    try:
+        namespace, _, name = action.node_name.rpartition("/")
+    except RuntimeError:
+        _LOG.warning("launch: skipping a node whose name cannot be evaluated: %s", error)
+        return None
+    node = LaunchNode(package="", name=name, namespace=namespace or "/", error=error)
+    if error is None:
+        node.package = perform_substitutions(context, action.node_package)
+        node.executable = perform_substitutions(context, action.node_executable)
+        # No public accessor for these.
+        for argument, is_file in action._Node__expanded_parameter_arguments or []:
+            node.parameter_args += ["--params-file" if is_file else "-p", argument]
+        node.remappings = list(action.expanded_remapping_rules or [])
+    return node
 
 
 def _composable(description: Any, context: Any) -> LaunchNode:
     from launch_ros.actions.load_composable_nodes import get_composable_node_load_request
     from rclpy.parameter import parameter_value_to_python
-    import yaml
 
     request = get_composable_node_load_request(description, context)
     args: list[str] = []
     for parameter in request.parameters:
-        value = parameter_value_to_python(parameter.value)
-        text = yaml.safe_dump(value, default_flow_style=True).strip()
-        text = text.removesuffix("\n...").removesuffix("...").strip()
-        args += ["-p", f"{parameter.name}:={text}"]
+        args += parameter_args(parameter.name, parameter_value_to_python(parameter.value))
     ipc = any(
         p.name == "use_intra_process_comms" and parameter_value_to_python(p.value)
         for p in request.extra_arguments
@@ -279,10 +317,6 @@ class SliceReport:
         return "\n".join(lines)
 
 
-#: Makes a slice input no ground truth covers; None sends nothing this tick.
-DefaultInput = Callable[[TickState], Optional[Any]]
-
-
 def _empty_pointcloud(tick: TickState) -> Any:
     from sensor_msgs.msg import PointCloud2
     from std_msgs.msg import Header
@@ -333,19 +367,23 @@ def _free_space(tick: TickState) -> Any:
     return grid
 
 
-def _local_projector(tick: TickState) -> Any:
-    from autoware_map_msgs.msg import MapProjectorInfo
-
-    return MapProjectorInfo(projector_type=MapProjectorInfo.LOCAL) if tick.first else None
-
-
-DEFAULT_INPUTS: dict[str, DefaultInput] = {
+#: Makes the slice inputs no ground truth covers, by message type.
+DEFAULT_INPUTS: dict[str, InputSource] = {
     "sensor_msgs/msg/PointCloud2": _empty_pointcloud,
     "autoware_perception_msgs/msg/TrafficLightGroupArray": _no_traffic_signals,
     "autoware_adapi_v1_msgs/msg/OperationModeState": _autonomous,
-    "autoware_map_msgs/msg/MapProjectorInfo": _local_projector,
     "nav_msgs/msg/OccupancyGrid": _free_space,
 }
+
+
+def startup_message(type_name: str) -> Optional[Any]:
+    """Make a slice input that is sent once, before the first tick; None if it is not one."""
+    if type_name != "autoware_map_msgs/msg/MapProjectorInfo":
+        return None
+    from autoware_map_msgs.msg import MapProjectorInfo
+
+    # The map loader publishes the map on it. map = Lanelet2 local_x/local_y.
+    return MapProjectorInfo(projector_type=MapProjectorInfo.LOCAL)
 
 
 def lanelet2_map_loader(lanelet2_map_path: str) -> ComponentConfig:
@@ -368,8 +406,9 @@ def lanelet2_map_loader(lanelet2_map_path: str) -> ComponentConfig:
             "enable_selected_map_loading": False,
             "lanelet2_map_metadata_path": "",
         },
-        # Its topics are the component interface's absolute names (/map/vector_map, ...).
         use_intra_process_comms=False,
+        # Its publisher is created when the projector info arrives.
+        late_topics={"/map/vector_map": INPUT_TYPES["vector_map"]},
     )
 
 
@@ -395,15 +434,11 @@ class LaunchSlice:
     output_topic: Optional[str] = None
     #: Nodes outside the launch file that provide inputs (built from the scenario's map).
     providers: Callable[[str], Sequence[ComponentConfig]] = lambda path: [lanelet2_map_loader(path)]
-    #: Topics the providers publish once running, though not yet when the slice is
-    #: discovered: the map loader creates /map/vector_map when the projector info arrives.
-    provided_topics: Mapping[str, str] = field(
-        default_factory=lambda: {"/map/vector_map": INPUT_TYPES["vector_map"]}
-    )
-    default_inputs: Mapping[str, DefaultInput] = field(default_factory=lambda: dict(DEFAULT_INPUTS))
+    default_inputs: Mapping[str, InputSource] = field(default_factory=lambda: dict(DEFAULT_INPUTS))
     discovery_timeout_s: float = 10.0
     report: Optional[SliceReport] = None
-    _defaults: dict[str, DefaultInput] = field(default_factory=dict, repr=False)
+    #: The slice's components and their endpoints, kept for the next scenario of a batch.
+    _loaded: Optional[tuple[list[ComponentConfig], Endpoints]] = field(default=None, repr=False)
 
     # -- building -----------------------------------------------------------------------
 
@@ -426,9 +461,10 @@ class LaunchSlice:
                 )
         components = []
         for node in picked:
-            for argument in node.parameter_args:
-                if argument.startswith("<unresolved"):
-                    raise LaunchSliceError(f"{node.fully_qualified_name}: {argument}")
+            if node.error is not None:
+                raise LaunchSliceError(
+                    f"{self.launch_file}: cannot evaluate {node.fully_qualified_name}: {node.error}"
+                )
             plugin = self.plugins.get(node.name) or node.plugin
             if plugin is None:
                 plugin = resolve_plugin(node.package, node.executable or "")
@@ -456,25 +492,19 @@ class LaunchSlice:
 
     def planner_config(self, lanelet2_map_path: str) -> PlannerConfig:
         """Load the slice once to read its topics, then describe it as the test's planners."""
-        components = self.components()
         providers = list(self.providers(lanelet2_map_path))
-        endpoints = discover_endpoints([*providers, *components], self.discovery_timeout_s)
-        config, report, defaults = plan_slice(
-            providers,
-            components,
-            endpoints,
-            self.output_topic,
-            self.default_inputs,
-            self.provided_topics,
+        if self._loaded is None:
+            components = self.components()
+            self._loaded = (
+                components,
+                discover_endpoints([*providers, *components], self.discovery_timeout_s),
+            )
+        components, endpoints = self._loaded
+        config, self.report = plan_slice(
+            providers, components, endpoints, self.output_topic, self.default_inputs
         )
-        self.report, self._defaults = report, defaults
-        _LOG.info("%s", report.describe())
+        _LOG.info("%s", self.report.describe())
         return config
-
-    def extra_inputs(self, tick: TickState) -> dict[str, Any]:
-        """Build the default messages of this tick, for ScenarioDriverConfig.extra_inputs."""
-        messages = {name: make(tick) for name, make in self._defaults.items()}
-        return {name: message for name, message in messages.items() if message is not None}
 
 
 # -- the graph ----------------------------------------------------------------------------------
@@ -487,11 +517,10 @@ def discover_endpoints(components: Sequence[ComponentConfig], timeout_s: float) 
     """Load the components once and read each one's publishers and subscriptions."""
     from colcon_minicarla_test import _native as native
 
-    domain = int(os.environ["ROS_DOMAIN_ID"]) if os.environ.get("ROS_DOMAIN_ID") else None
-    context = native.Context(["colcon_minicarla_test_slice_discovery"], domain)
+    context = native.Context(["colcon_minicarla_test_slice_discovery"])
     try:
         executor = native.SingleThreadedExecutor(context)
-        io = native.IoNode(context, "planning_slice_discovery", False)
+        io = native.IoNode(context, "planning_slice_discovery")
         executor.add_node(io.node_base())
         loader = native.ComponentLoader(context, "planning_slice_discovery_container")
         for component in components:
@@ -526,6 +555,9 @@ def discover_endpoints(components: Sequence[ComponentConfig], timeout_s: float) 
             previous = current
             time.sleep(0.05)
         loader.unload_all()
+        for c in components:
+            for topic, type_name in c.late_topics.items():
+                current[c.fully_qualified_name][0].setdefault(topic, [type_name])
         return current
     finally:
         context.shutdown()
@@ -549,12 +581,11 @@ def plan_slice(
     components: Sequence[ComponentConfig],
     endpoints: Endpoints,
     output_topic: Optional[str],
-    default_inputs: Mapping[str, DefaultInput],
-    provided_topics: Mapping[str, str] = {},  # noqa: B006 (read only)
-) -> tuple[PlannerConfig, SliceReport, dict[str, DefaultInput]]:
+    default_inputs: Mapping[str, InputSource],
+) -> tuple[PlannerConfig, SliceReport]:
     """Decide the slice's inputs, output and execution order from its nodes' endpoints."""
     everything = [*providers, *components]
-    published: dict[str, str] = dict(provided_topics)
+    published: dict[str, str] = {}
     for c in everything:
         for topic, types in endpoints[c.fully_qualified_name][0].items():
             published.setdefault(topic, types[0])
@@ -566,7 +597,8 @@ def plan_slice(
     # Inputs: read by the slice, published by none of it.
     inputs: dict[str, TopicSpec] = {}
     extra_inputs: dict[str, TopicSpec] = {}
-    defaults: dict[str, DefaultInput] = {}
+    input_sources: dict[str, InputSource] = {}
+    startup_inputs: dict[str, Any] = {}
     fed_by: dict[str, Optional[str]] = {}
     for topic, type_name in sorted(read.items()):
         if topic in published:
@@ -581,8 +613,13 @@ def plan_slice(
         elif type_name in default_inputs:
             name = _input_name(topic)
             extra_inputs[name] = spec
-            defaults[name] = default_inputs[type_name]
+            input_sources[name] = default_inputs[type_name]
             fed_by[topic] = f"default {type_name.rsplit('/', 1)[-1]}"
+        elif (message := startup_message(type_name)) is not None:
+            name = _input_name(topic)
+            extra_inputs[name] = spec
+            startup_inputs[name] = message
+            fed_by[topic] = f"{type_name.rsplit('/', 1)[-1]} (once, before the first tick)"
         else:
             fed_by[topic] = None
 
@@ -612,6 +649,8 @@ def plan_slice(
         inputs=inputs,
         outputs={"trajectory": TopicSpec(output_topic, _message(TRAJECTORY_TYPE))},
         extra_inputs=extra_inputs,
+        input_sources=input_sources,
+        startup_inputs=startup_inputs,
     )
     report = SliceReport(
         nodes=[c.fully_qualified_name for c in components],
@@ -621,7 +660,7 @@ def plan_slice(
         internal=sorted(t for t in read if t in published),
         cycles=cycles,
     )
-    return config, report, defaults
+    return config, report
 
 
 def _execution_order(

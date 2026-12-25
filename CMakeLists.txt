@@ -46,14 +46,31 @@ if(BUILD_TESTING)
   # Closed loop: slices of Autoware Core's planning launch file through the stop-sign
   # scenario. Skipped where the scenario environment is not installed.
   include(cmake/add_planning_scenario_test.cmake)
-  foreach(slice lane_driving behavior)
-    add_planning_scenario_test(core_${slice}_stop_sign
-      POLICY core_planning_slices:${slice}
-      SCENARIO stop_sign
-      MAP town10hd_opt
-      TIMEOUT 300
-    )
-  endforeach()
+  # The vehicle: the scenario's is not described as an Autoware vehicle yet.
+  set(vehicle_info "$(find-pkg-share autoware_test_utils)/config/test_vehicle_info.param.yaml")
+  set(core_planning
+    SCENARIO stop_sign
+    MAP town10hd_opt
+    LAUNCH_PACKAGE autoware_core_planning
+    LAUNCH_FILE autoware_core_planning.launch.xml
+    LAUNCH_ARGS is_simulation:=true "vehicle_param_file:=${vehicle_info}"
+    GLOBAL_PARAM_FILES "${vehicle_info}"
+    TIMEOUT 300
+  )
+  # Everything but the mission planner: the scenario gives the route.
+  add_planning_scenario_test(core_lane_driving_stop_sign ${core_planning}
+    EXCLUDE_NODES mission_planner
+  )
+  # motion_velocity_planner cut out: the smoother reads the converted behavior path instead.
+  set(motion_planning /planning/scenario_planning/lane_driving/motion_planning)
+  add_planning_scenario_test(core_behavior_stop_sign ${core_planning}
+    INCLUDE_NODES
+      path_generator
+      behavior_velocity_planner
+      path_to_trajectory_converter
+      velocity_smoother
+    REMAPS "velocity_smoother:~/input/trajectory:=${motion_planning}/path_optimizer/trajectory"
+  )
 endif()
 
 ament_package(CONFIG_EXTRAS cmake/colcon_minicarla_test-extras.cmake)

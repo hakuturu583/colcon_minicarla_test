@@ -131,6 +131,13 @@ def test_planner_to_polled_planner(downstream_intra_process):
             assert seen[-1] == 4.0 * 10, seen
 
 
+def test_startup_inputs_are_handled_before_the_first_tick():
+    config = make_config(use_intra_process_comms=False)
+    config.startup_inputs = {"value": Float64(data=3.0)}
+    with PlannerAdapter(config) as planner:
+        assert planner.tick(planner.make_input(1.0)).extra["echo"].data == 6.0
+
+
 def test_no_tick_no_work():
     # Nothing spins between ticks: a sim-time timer does not fire without a tick.
     with PlannerAdapter(make_config(use_intra_process_comms=False)) as planner:

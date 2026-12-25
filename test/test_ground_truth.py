@@ -36,7 +36,9 @@ def _trajectory(xs, vs):
 
 @pytest.mark.parametrize("yaw", [0.0, 0.7, -2.5, math.pi - 1e-6])
 def test_yaw_round_trip(yaw):
-    assert gt.yaw_from_quaternion(gt.quaternion_from_yaw(yaw)) == pytest.approx(yaw)
+    assert gt.yaw_from_quaternion(
+        gt.make_pose(0.0, 0.0, 0.0, gt.quat_xyzw(yaw)).orientation
+    ) == pytest.approx(yaw)
 
 
 def test_object_uuid_is_stable_and_distinct():
@@ -90,9 +92,9 @@ def test_predicted_objects_constant_velocity():
 
 def test_lanelet_route_segments():
     pose = gt.make_pose(0, 0, 0, (0, 0, 0, 1))
-    route = gt.lanelet_route(STAMP, pose, pose, [1, 2, 3], neighbors=[[11], [], [1, 3]])
+    route = gt.lanelet_route(STAMP, pose, pose, [1, 2, 3])
     assert [s.preferred_primitive.id for s in route.segments] == [1, 2, 3]
-    assert [[p.id for p in s.primitives] for s in route.segments] == [[1, 11], [2], [3, 1]]
+    assert [[p.id for p in s.primitives] for s in route.segments] == [[1], [2], [3]]
     assert list(route.uuid.uuid) == list(gt.lanelet_route(STAMP, pose, pose, [1]).uuid.uuid)
 
 

@@ -15,11 +15,13 @@
 
 import os
 
+from ament_index_python.packages import get_package_share_directory
 from builtin_interfaces.msg import Time
 from colcon_minicarla_test.adapter import ComponentConfig
 from colcon_minicarla_test.ground_truth import make_pose
 from colcon_minicarla_test.interfaces import TickState
 from colcon_minicarla_test.launch_slice import DEFAULT_INPUTS
+from colcon_minicarla_test.launch_slice import LaunchSlice
 from colcon_minicarla_test.launch_slice import LaunchSliceError
 from colcon_minicarla_test.launch_slice import plan_slice
 from colcon_minicarla_test.launch_slice import read_launch
@@ -65,9 +67,20 @@ def test_read_launch_arguments_and_global_params(tmp_path):
     assert nodes[0].parameter_args[:2] == ["--params-file", str(global_params)]
 
 
-def test_an_argument_that_cannot_be_evaluated_only_marks_its_users():
+def test_an_argument_that_cannot_be_evaluated_only_fails_its_users():
     nodes = {n.name: n for n in read_launch("colcon_minicarla_test", LAUNCH)}
-    assert not any("<unresolved" in a for a in nodes["upstream"].parameter_args)
+    assert nodes["upstream"].error is None
+    assert "needs_missing_package" in nodes["uses_missing"].error
+    with pytest.raises(LaunchSliceError, match="uses_missing.*needs_missing_package"):
+        LaunchSlice("colcon_minicarla_test", LAUNCH, include=["uses_missing"]).components()
+
+
+def test_arguments_take_launch_substitutions():
+    nodes = read_launch(
+        "colcon_minicarla_test", LAUNCH, {"topic_prefix": "$(find-pkg-share colcon_minicarla_test)"}
+    )
+    prefix = get_package_share_directory("colcon_minicarla_test")
+    assert nodes[0].remappings == [("~/output/echo", f"{prefix}/chain")]
 
 
 def _component(name, namespace="/planning"):
@@ -97,14 +110,27 @@ def test_plan_slice_inputs_output_and_order():
             {"/path": [PATH], "/odom": [ODOMETRY]},
         ),
     )
-    config, report, defaults = plan_slice([], components, endpoints, None, DEFAULT_INPUTS)
+    config, report = plan_slice([], components, endpoints, None, DEFAULT_INPUTS)
     assert config.execution_order == ["/planning/behavior", "/planning/smoother"]
     assert {k: v.topic for k, v in config.inputs.items()} == {"odometry": "/odom"}
     assert config.inputs["odometry"].transient_local  # reaches any subscriber QoS
-    assert list(config.extra_inputs) == ["pointcloud"] and list(defaults) == ["pointcloud"]
+    assert list(config.extra_inputs) == ["pointcloud"] and list(config.input_sources) == [
+        "pointcloud"
+    ]
     assert config.outputs["trajectory"].topic == "/planning/trajectory"
     assert report.inputs["/steering"] is None  # reported, not fed
     assert report.internal == ["/path"]
+
+
+def test_the_map_projector_info_is_sent_before_the_first_tick():
+    info = "autoware_map_msgs/msg/MapProjectorInfo"
+    endpoints = _endpoints(
+        a=({"/planning/trajectory": [TRAJECTORY]}, {"/map/map_projector_info": [info]})
+    )
+    config, _ = plan_slice([], [_component("a")], endpoints, None, DEFAULT_INPUTS)
+    assert config.extra_inputs["map__map_projector_info"].topic == "/map/map_projector_info"
+    assert config.startup_inputs["map__map_projector_info"].projector_type == "Local"
+    assert not config.input_sources
 
 
 def test_the_default_occupancy_grid_is_free_space_around_the_ego():
@@ -121,7 +147,7 @@ def test_plan_slice_needs_one_trajectory():
     endpoints = _endpoints(a=({"/ta": [TRAJECTORY]}, {}), b=({"/tb": [TRAJECTORY]}, {}))
     with pytest.raises(LaunchSliceError, match="2 trajectories"):
         plan_slice([], components, endpoints, None, DEFAULT_INPUTS)
-    config, _, _ = plan_slice([], components, endpoints, "/tb", DEFAULT_INPUTS)
+    config, _ = plan_slice([], components, endpoints, "/tb", DEFAULT_INPUTS)
     assert config.outputs["trajectory"].topic == "/tb"
 
 
@@ -131,25 +157,6 @@ def test_plan_slice_breaks_a_cycle_in_launch_order():
         a=({"/x": [PATH], "/planning/trajectory": [TRAJECTORY]}, {"/y": [PATH]}),
         b=({"/y": [PATH]}, {"/x": [PATH]}),
     )
-    config, report, _ = plan_slice([], components, endpoints, None, DEFAULT_INPUTS)
+    config, report = plan_slice([], components, endpoints, None, DEFAULT_INPUTS)
     assert config.execution_order == ["/planning/a", "/planning/b"]
     assert report.cycles == ["/planning/a"]
-
-
-def test_provided_topics_are_not_inputs():
-    components = [_component("a")]
-    endpoints = _endpoints(
-        a=(
-            {"/planning/trajectory": [TRAJECTORY]},
-            {"/map/vector_map": ["autoware_map_msgs/msg/LaneletMapBin"]},
-        )
-    )
-    _, report, _ = plan_slice(
-        [],
-        components,
-        endpoints,
-        None,
-        DEFAULT_INPUTS,
-        {"/map/vector_map": "autoware_map_msgs/msg/LaneletMapBin"},
-    )
-    assert "/map/vector_map" not in report.inputs

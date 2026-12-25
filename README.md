@@ -26,32 +26,22 @@ Nothing runs between ticks and time is simulated, so a run does not depend on th
 if(BUILD_TESTING)
   find_package(colcon_minicarla_test REQUIRED)
   add_planning_scenario_test(rule_based_stop_sign
-    POLICY planning_slices:rule_based
     SCENARIO stop_sign
     MAP town10hd_opt
+    LAUNCH_FILE planning.launch.xml
+    LAUNCH_ARGS is_simulation:=true
+    GLOBAL_PARAM_FILES
+      "$(find-pkg-share sample_vehicle_description)/config/vehicle_info.param.yaml"
+    EXCLUDE_NODES mission_planner  # the scenario gives the route
     TIMEOUT 300
   )
 endif()
 ```
 
-`test/scenario/planning_slices.py`, which says what to cut out of the launch file:
-
-```python
-from colcon_minicarla_test.carla_scenario import slice_driver
-from colcon_minicarla_test.launch_slice import LaunchSlice
-
-
-def rule_based():
-    return slice_driver(
-        LaunchSlice(
-            "autoware_planning_launch",
-            "planning.launch.xml",
-            launch_arguments={"is_simulation": "true"},
-            global_parameter_files=[VEHICLE_INFO],
-            exclude=["mission_planner", ...],  # the scenario gives the route
-        )
-    )
-```
+That is all: the test runs every node of the package's `launch/planning.launch.xml` but those in
+`EXCLUDE_NODES`. `INCLUDE_NODES` picks nodes instead, and `REMAPS` and `PARAMS` override the
+launch file per node. The options are described in
+[add_planning_scenario_test.cmake](cmake/add_planning_scenario_test.cmake).
 
 At the start of a run the log lists the slice: its nodes in the order they are stepped, its
 output, and what feeds each input (the simulator's ground truth, a default message, or
@@ -76,8 +66,8 @@ tick of the planners.
 - No TF is published.
 - One slice per process, and planning only: perception and control nodes are not driven.
 
-[docs/design.md](docs/design.md) explains how a tick works, the slicing options (`rewire`,
-`parameters`, `providers`, ...), stepping planners from pytest without a scenario, and the
+[docs/design.md](docs/design.md) explains how a tick works, how a launch file is
+sliced, building the planners in Python instead (`POLICY`), stepping planners from pytest without a scenario, and the
 findings behind the design.
 
 ## License
