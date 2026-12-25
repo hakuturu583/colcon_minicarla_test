@@ -28,9 +28,12 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from typing import Any
+from typing import IO
 from typing import Optional
 
 from .run_slot import lock_directory
@@ -42,6 +45,7 @@ DEFAULT_SCENARIO_PACKAGE = (
 )
 #: The framework with its map support; the scenario package pins the release.
 FRAMEWORK = "autoware-carla-scenario[map]"
+#: For all of it, the wait for other tests' installations included:
 #: ``add_planning_scenario_test()`` allows for it on top of the test's own TIMEOUT.
 INSTALL_TIMEOUT_S = 600.0
 
@@ -76,18 +80,32 @@ def scenario_python(package: Optional[str] = None) -> Path:
     package = package or DEFAULT_SCENARIO_PACKAGE
     # colcon tests packages in parallel, and pipx does not lock its cache.
     with open(lock_directory() / "pipx.lock", "w", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        environment = _pipx_run(package)
+        deadline = time.monotonic() + INSTALL_TIMEOUT_S
+        _lock(lock, deadline)
+        environment = _pipx_run(package, deadline)
         if not environment["ok"]:
             # An installation that failed or was killed left it, and pipx takes it for complete.
             shutil.rmtree(environment["prefix"])
-            environment = _pipx_run(package)
+            environment = _pipx_run(package, deadline)
     if not environment["ok"]:
         raise ScenarioEnvironmentError(f"{environment['prefix']} does not have {package}")
     return Path(environment["python"])
 
 
-def _pipx_run(package: str) -> dict[str, Any]:
+def _lock(lock: IO[str], deadline: float) -> None:
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                raise ScenarioEnvironmentError(
+                    f"other tests' installations took over {INSTALL_TIMEOUT_S:.0f} s ({lock.name})"
+                ) from None
+            time.sleep(0.1)
+
+
+def _pipx_run(package: str, deadline: float) -> dict[str, Any]:
     pipx = shutil.which("pipx")
     if pipx is None:
         raise ScenarioEnvironmentMissing("no pipx to make the scenario environment with")
@@ -102,14 +120,24 @@ def _pipx_run(package: str) -> dict[str, Any]:
     command = [pipx, "run", "--python", sys.executable, "--spec", FRAMEWORK]
     command += ["--pip-args", shlex.quote(package), "python", "-c", _PROBE]
     command.append(name[1].lower().replace("_", "-"))
-    try:
-        done = subprocess.run(
-            command, capture_output=True, text=True, timeout=INSTALL_TIMEOUT_S, check=True
-        )
-    except subprocess.TimeoutExpired as error:
-        raise ScenarioEnvironmentError(f"pipx run took too long: {package}") from error
-    except subprocess.CalledProcessError as error:
-        tail = "\n".join((error.stdout + error.stderr).splitlines()[-20:])
-        raise ScenarioEnvironmentError(f"pipx run failed for {package}\n{tail}") from error
-    environment: dict[str, Any] = json.loads(done.stdout.splitlines()[-1])
+    # A process group of its own: pip and git, which pipx starts, end with it. Otherwise they
+    # would go on writing the environment after the lock is released.
+    with subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=max(deadline - time.monotonic(), 0.0))
+        except BaseException as error:
+            os.killpg(process.pid, signal.SIGKILL)
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise ScenarioEnvironmentError(f"pipx run took too long: {package}") from error
+            raise
+    if process.returncode != 0:
+        tail = "\n".join((stdout + stderr).splitlines()[-20:])
+        raise ScenarioEnvironmentError(f"pipx run failed for {package}\n{tail}")
+    environment: dict[str, Any] = json.loads(stdout.splitlines()[-1])
     return environment

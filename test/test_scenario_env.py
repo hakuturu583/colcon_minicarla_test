@@ -14,7 +14,9 @@
 """Making the scenario environment, against a fake pipx."""
 
 from concurrent.futures import ThreadPoolExecutor
+import fcntl
 import sys
+import time
 import xml.etree.ElementTree as ET
 
 from colcon_minicarla_test import scenario_env
@@ -70,6 +72,25 @@ def test_each_package_has_its_own(pipx):
 def test_a_package_without_a_name_is_refused(pipx):
     with pytest.raises(scenario_env.ScenarioEnvironmentError, match="with a name"):
         scenario_env.scenario_python("git+https://github.com/a/b")
+
+
+def test_an_installation_that_takes_too_long_ends_with_what_it_started(pipx, tmp_path, monkeypatch):
+    late = tmp_path / "late"
+    (tmp_path / "bin" / "pipx").write_text(f"#!/bin/sh\n(sleep 1; touch {late}) &\nwait\n")
+    monkeypatch.setattr(scenario_env, "INSTALL_TIMEOUT_S", 0.3)
+    with pytest.raises(scenario_env.ScenarioEnvironmentError, match="too long"):
+        scenario_env.scenario_python()
+    time.sleep(1.2)
+    assert not late.exists()
+
+
+def test_the_wait_for_other_installations_is_limited(pipx, tmp_path, monkeypatch):
+    monkeypatch.setattr(scenario_env, "INSTALL_TIMEOUT_S", 0.3)
+    with open(tmp_path / "pipx.lock", "w", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(scenario_env.ScenarioEnvironmentError, match="other tests"):
+            scenario_env.scenario_python()
+    assert not pipx()
 
 
 def _main(tmp_path):
