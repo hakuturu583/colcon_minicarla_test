@@ -171,10 +171,13 @@ def test_a_scenario_without_a_gate_fails(fake_python, tmp_path):
     assert _junit(run, tmp_path)[1] == [("stop_sign", True)]
 
 
-def test_a_batch_that_did_not_finish_fails_whatever_the_gate_says(tmp_path):
+# Killed after its results were written, and crashed (an uncaught exception exits with 1) before.
+@pytest.mark.parametrize("returncode, cases", [(-9, [_case(True, 29)]), (1, None)])
+def test_a_batch_that_did_not_finish_fails_whatever_the_gate_says(tmp_path, returncode, cases):
     run = scenario_test.ScenarioRun(
-        name="stop_sign", returncode=-9, output_dir=tmp_path, wall_time_s=1.0, command=[]
+        name="stop_sign", returncode=returncode, output_dir=tmp_path, wall_time_s=1.0, command=[]
     )
+    run.cases = cases
     run.gate = {**_gate(True), "exit_code": 0}
     assert not run.passed and "did not finish" in run.message
     assert _junit(run, tmp_path)[1] == [("stop_sign", True)]

@@ -110,15 +110,20 @@ class ScenarioRun:
     gate: Optional[dict[str, Any]] = None
 
     @property
+    def _batch_finished(self) -> bool:
+        """Whether every case had its turn: a runner that crashes also exits with 1."""
+        return self.returncode in BATCH_FINISHED and bool(self.cases)
+
+    @property
     def passed(self) -> bool:
         if self.gate is not None:
-            return self.returncode in BATCH_FINISHED and self.gate["exit_code"] == GATE_PASSED
+            return self._batch_finished and self.gate["exit_code"] == GATE_PASSED
         return self.returncode == 0 and bool(self.result and self.result.get("passed"))
 
     @property
     def message(self) -> str:
         if self.gate is not None:
-            if self.returncode not in BATCH_FINISHED:
+            if not self._batch_finished:
                 return f"the batch did not finish: exit status {self.returncode} ({self.log_path})"
             return gate_message(self.gate)
         if self.result is not None:
