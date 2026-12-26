@@ -42,7 +42,7 @@ from .run_slot import lock_directory
 #: The scenario package (a pip requirement) of a test that names none.
 DEFAULT_SCENARIO_PACKAGE = (
     "stop-sign-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios"
-    "@fccf949031b13df219eb5d2e85d566dad8ee258f"
+    "@b6bd5fad48326864632be740c5d0a435c73ed33b"
 )
 #: The framework with its map support; the scenario package pins the release.
 FRAMEWORK = "autoware-carla-scenario[map]"
