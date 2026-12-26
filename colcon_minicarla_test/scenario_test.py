@@ -20,7 +20,9 @@ are importable there through ``PYTHONPATH``. This module gets that environment, 
 ``python -m autoware_carla_scenario.examples.run`` in it with the planner pipeline as the
 ego's driver policy, and reads back the scenario's result JSON and the planner's per-tick
 record. With ``--multirun`` among the overrides the run is a batch, one case per sweep point:
-its ``batch_results.json`` is read instead, and the test passes when every case does. It is
+its ``batch_results.json`` is read instead, and the test passes when every case does. With
+``--gate`` the scenario is a logical one: a batch of every concrete case the framework expands it
+to, which the framework's own ``scenario-gate`` then judges by the gate its document states. It is
 what ``add_planning_scenario_test()`` (CMake) and the ``planning_scenario`` pytest fixture call.
 
 Command line (``ament_add_test`` runs it, see ``cmake/add_planning_scenario_test.cmake``)::
@@ -67,6 +69,12 @@ DEFAULT_OVERRIDES = ("+planning_test=default",)
 BATCH_SUBDIR = "batch"
 
 
+#: ``scenario-gate``'s exit status when every gate passed.
+GATE_PASSED = 0
+#: The runner's exit statuses after which the gate decides: every case passed, or some did not.
+BATCH_FINISHED = (0, 1)
+
+
 def is_multirun(overrides: Sequence[str]) -> bool:
     """Whether *overrides* ask for a batch, as Hydra reads them (``--multirun`` or ``-m``)."""
     return any(o in ("--multirun", "-m") for o in overrides)
@@ -98,13 +106,26 @@ class ScenarioRun:
     log_path: Optional[Path] = None
     #: A batch's cases, its ``batch_results.json`` entries; ``None`` for a single run.
     cases: Optional[list[dict[str, Any]]] = None
+    #: What ``scenario-gate`` found (its ``--json``), ``None`` for a run it does not judge.
+    gate: Optional[dict[str, Any]] = None
+
+    @property
+    def _batch_finished(self) -> bool:
+        """Whether every case had its turn: a runner that crashes also exits with 1."""
+        return self.returncode in BATCH_FINISHED and bool(self.cases)
 
     @property
     def passed(self) -> bool:
+        if self.gate is not None:
+            return self._batch_finished and self.gate["exit_code"] == GATE_PASSED
         return self.returncode == 0 and bool(self.result and self.result.get("passed"))
 
     @property
     def message(self) -> str:
+        if self.gate is not None:
+            if not self._batch_finished:
+                return f"the batch did not finish: exit status {self.returncode} ({self.log_path})"
+            return gate_message(self.gate)
         if self.result is not None:
             return str(self.result.get("message", ""))
         return f"the scenario run exited with {self.returncode} and left no result (see {self.log_path})"
@@ -142,6 +163,11 @@ class ScenarioRun:
                 }
                 for case in self.cases
             ]
+        if self.gate is not None:
+            summary["gate"] = [
+                {"scenario": scenario, "passed": criterion["passed"], "criterion": text}
+                for scenario, criterion, text in gate_criteria(self.gate)
+            ]
         return summary
 
 
@@ -161,6 +187,69 @@ def batch_result(cases: list[dict[str, Any]]) -> dict[str, Any]:
     return {"passed": bool(cases) and not failed, "message": message, "elapsed_seconds": None}
 
 
+def gate_criteria(gate: dict[str, Any]) -> list[tuple[str, dict[str, Any], str]]:
+    """Every criterion ``scenario-gate`` judged: its scenario, itself, and the two as a text."""
+    return [
+        (
+            verdict["scenario"],
+            criterion,
+            f"{criterion['name']}: {criterion['value']} (required {criterion['comparison']} "
+            f"{criterion['threshold']}; {criterion['detail']})",
+        )
+        for verdict in gate["verdicts"]
+        for criterion in verdict["criteria"]
+    ]
+
+
+def gate_message(gate: dict[str, Any]) -> str:
+    """The gate's verdict in a line: the runs, and the criteria that failed or why none count."""
+    message = "gate " + ("passed" if gate["exit_code"] == GATE_PASSED else "failed")
+    for verdict in gate["verdicts"]:
+        message += (
+            f"; {verdict['scenario']}: {verdict['passed_runs']}/{verdict['runs']} runs passed"
+        )
+    message += "".join(f"; {text}" for _, c, text in gate_criteria(gate) if not c["passed"])
+    if gate["exit_code"] != GATE_PASSED and gate.get("refused"):
+        message += f"; {gate['refused']}"
+    return message
+
+
+def judge_gate(python: Path, runs: Path, output_dir: Path, env: dict[str, str]) -> dict[str, Any]:
+    """Judge the gate of the logical scenarios in *runs* with the framework's ``scenario-gate``.
+
+    Its report is ``gate.md`` in *output_dir*. ``refused`` is what it says on stderr: why it
+    judged nothing (a scenario without a gate, a case that left no record).
+    """
+    gate_json = output_dir / "gate.json"
+    done = subprocess.run(
+        [str(python), "-m", "autoware_carla_scenario.gate.evaluate", str(runs)]
+        + ["--json", str(gate_json), "--markdown", str(output_dir / "gate.md")],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    gate: dict[str, Any] = {"verdicts": []}
+    if gate_json.exists():
+        gate = json.loads(gate_json.read_text(encoding="utf-8"))
+    gate["exit_code"] = done.returncode
+    gate["refused"] = done.stderr.strip()
+    return gate
+
+
+def batch_overrides(overrides: Sequence[str]) -> list[str]:
+    """*overrides*, made to run every case of the scenario they name as one batch.
+
+    The runner's batch is ``--multirun`` with a glob; ``stop_sig[n]`` is one that names
+    ``stop_sign`` alone.
+    """
+    batch = [
+        f"{o[:-1]}[{o[-1]}]" if o.startswith("scenario=") and not set(o) & set("*?[") else o
+        for o in overrides
+    ]
+    return batch if is_multirun(batch) else ["--multirun", *batch]
+
+
 def run_planning_scenario(
     name: str,
     policy: str,
@@ -170,6 +259,7 @@ def run_planning_scenario(
     env: Optional[dict[str, str]] = None,
     timeout_s: float = 600.0,
     python: Optional[Path] = None,
+    gate: bool = False,
 ) -> ScenarioRun:
     """Run one scenario with *policy* (``module:factory``) driving the ego.
 
@@ -177,8 +267,11 @@ def run_planning_scenario(
     ``driver.policy`` and ``hydra.run.dir`` are set here, after :data:`DEFAULT_OVERRIDES`.
     The simulator's ports and the ROS domain are a slot of the run's own
     (:mod:`~colcon_minicarla_test.run_slot`), unless *overrides* or *env* name them.
-    *pythonpath* is where *policy*'s module is.
+    *pythonpath* is where *policy*'s module is. With *gate*, the scenario is a logical one: every
+    case of it runs, and the gate in its document decides instead of the cases.
     """
+    if gate:
+        overrides = batch_overrides(overrides)
     python = python or scenario_python()
     output_dir = Path(output_dir).resolve()
     if output_dir.exists():
@@ -244,6 +337,8 @@ def run_planning_scenario(
         if batch_results.exists():
             run.cases = json.loads(batch_results.read_text(encoding="utf-8"))
             run.result = batch_result(run.cases)
+        if gate:
+            run.gate = judge_gate(python, batch_dir, output_dir, run_env)
     else:
         results = sorted(output_dir.glob("*_result.json"))
         if results:
@@ -259,8 +354,9 @@ def run_planning_scenario(
 def write_junit(path: Path, run: Optional[ScenarioRun], name: str, skipped: str = "") -> None:
     """The format ``ament_add_test``'s RESULT_FILE expects.
 
-    One ``<testcase>`` per scenario, or per case of a batch (``name[case]``). ``run`` is None
-    for a skipped test.
+    One ``<testcase>`` per scenario, per case of a batch (``name[case]``), or per criterion of a
+    gate (``name[criterion]``): a case may fail and the gate pass. ``run`` is None for a skipped
+    test.
     """
     # (name, failure message or None, seconds)
     cases: list[tuple[str, Optional[str], float]] = [
@@ -271,6 +367,11 @@ def write_junit(path: Path, run: Optional[ScenarioRun], name: str, skipped: str 
         )
         for case in (run.cases if run else None) or []
     ]
+    if run is not None and run.gate is not None:
+        cases = [
+            (f"{name}[{scenario}.{c['name']}]", None if c["passed"] else text, 0.0)
+            for scenario, c, text in gate_criteria(run.gate)
+        ]
     wall_time_s = run.wall_time_s if run else 0.0
     passed = run is None or run.passed
     # A single run, and a batch that failed outside its cases, is one case.
@@ -372,6 +473,11 @@ def make_parser() -> argparse.ArgumentParser:
     cut.add_argument("--output-topic")
     cut.add_argument("--map-source", choices=("scenario", "map_set"), default="scenario")
     parser.add_argument("--scenario-package", help="pip requirement of the scenario package")
+    parser.add_argument(
+        "--gate",
+        action="store_true",
+        help="run every case of the logical scenario and judge it by its document's gate",
+    )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--junit", type=Path)
     parser.add_argument("--timeout", type=float, default=600.0)
@@ -415,6 +521,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         env=env,
         timeout_s=args.timeout,
         python=python,
+        gate=args.gate,
     )
     if args.junit:
         write_junit(args.junit, run, args.name)

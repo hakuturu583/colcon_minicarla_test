@@ -33,6 +33,9 @@ from dataclasses import dataclass
 from dataclasses import field
 import logging
 import os
+from pathlib import Path
+import tempfile
+import textwrap
 import time
 from typing import Any
 from typing import Callable
@@ -77,6 +80,10 @@ def parameter_args(name: str, value: Any) -> list[str]:
     return ["-p", f"{name}:={text.removesuffix('...').strip()}"]
 
 
+#: Holds the parameter files of ComponentConfig.ros_arguments; removed when the process ends.
+_PARAMETER_FILES = tempfile.TemporaryDirectory(prefix="colcon_minicarla_test-")
+
+
 @dataclass
 class ComponentConfig:
     """One composable node, as a launch file's ComposableNode describes it."""
@@ -108,11 +115,25 @@ class ComponentConfig:
         for path in self.parameter_files:
             args += ["--params-file", os.fspath(path)]
         args += list(self.launch_parameter_args)
-        for key, value in {**self.parameters, "use_sim_time": True}.items():
-            args += parameter_args(key, value)
+        args += ["--params-file", self._own_parameter_file()]
         for src, dst in [*self.remappings.items(), *self.launch_remappings]:
             args += ["-r", f"{src}:={dst}"]
         return args
+
+    def _own_parameter_file(self) -> str:
+        """Write ``parameters`` and ``use_sim_time`` to a file, for every node and for this one.
+
+        A launch file's ``<param>`` comes under the node's full name, a parameter file's mostly
+        under ``/**``. Of the two, the one first named later in the arguments wins, whatever is
+        added to the other after it (as ``-p name:=value`` is to ``/**``), so both get the values.
+        """
+        name = self.fully_qualified_name
+        path = Path(_PARAMETER_FILES.name, name.strip("/").replace("/", ".") + ".yaml")
+        own = yaml.safe_dump({"ros__parameters": {**self.parameters, "use_sim_time": True}})
+        # Twice as text: dumped together, the second would be a YAML alias, which ROS refuses.
+        text = "".join(f"{key}:\n{textwrap.indent(own, '  ')}" for key in ("/**", name))
+        path.write_text(text, encoding="utf-8")
+        return str(path)
 
     @property
     def fully_qualified_name(self) -> str:

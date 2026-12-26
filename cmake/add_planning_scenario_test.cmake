@@ -25,6 +25,9 @@
 #   [SCENARIO_PACKAGE <requirement>]    pip requirement of the package that has SCENARIO, e.g.
 #                                       "<name> @ git+https://<repository>@<commit>"; default:
 #                                       autoware_eval_scenarios at the commit scenario_env.py pins
+#   [GATE]                              SCENARIO is a logical scenario: run every case the
+#                                       framework expands it to, and pass when the gate its
+#                                       document states does (scenario-gate); TIMEOUT is for all
 #   [MAP <map config, e.g. town10hd_opt>]
 #   LAUNCH_FILE <file>                  in the package's launch directory
 #   [LAUNCH_PACKAGE <package>]          default: this package
@@ -54,7 +57,7 @@ function(add_planning_scenario_test name)
   # Options passed on to colcon_minicarla_test.scenario_test, and their flags there.
   set(slice_single LAUNCH_PACKAGE OUTPUT_TOPIC MAP_SOURCE)
   set(slice_multi LAUNCH_ARGS GLOBAL_PARAM_FILES INCLUDE_NODES EXCLUDE_NODES REMAPS PARAMS)
-  cmake_parse_arguments(PARSE_ARGV 1 pst ""
+  cmake_parse_arguments(PARSE_ARGV 1 pst "GATE"
     "SCENARIO;SCENARIO_PACKAGE;MAP;TIMEOUT;LAUNCH_FILE;POLICY;${slice_single}"
     "PYTHONPATH;ARGS;ENV;${slice_multi}")
   if(pst_UNPARSED_ARGUMENTS)
@@ -104,6 +107,9 @@ function(add_planning_scenario_test name)
   endif()
   if(pst_SCENARIO_PACKAGE)
     list(APPEND cmd "--scenario-package=${pst_SCENARIO_PACKAGE}")
+  endif()
+  if(pst_GATE)
+    list(APPEND cmd --gate)
   endif()
   foreach(item IN LISTS pst_ENV)
     list(APPEND cmd --env "${item}")

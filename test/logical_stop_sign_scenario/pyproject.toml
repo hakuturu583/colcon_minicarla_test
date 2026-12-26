@@ -1,0 +1,19 @@
+# A logical scenario for this package's own tests, to run with GATE. Written as the framework's
+# Scenario Package: document.yaml is the source, and the rest of src/ is what
+# `scenario-document export document.yaml` (autoware-carla-scenario 36.6.2) makes of it. Export
+# again after changing its route or its sweep, which conf/ holds a copy of.
+[project]
+name = "logical-stop-sign-scenario"
+version = "0.1.0"
+requires-python = ">=3.10"
+dependencies = [
+  # For the release of the framework it pins and for conf/planning_test.
+  "stop-sign-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@fccf949031b13df219eb5d2e85d566dad8ee258f",
+]
+
+[project.entry-points."autoware_carla_scenario.scenarios"]
+logical_stop_sign_scenario = "logical_stop_sign_scenario:register"
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"

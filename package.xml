@@ -2,7 +2,7 @@
 <?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
 <package format="3">
   <name>colcon_minicarla_test</name>
-  <version>0.2.0</version>
+  <version>0.3.0</version>
   <description>Closed-loop scenario tests of the planners in a launch file: cuts nodes out of the launch file, steps them in lockstep with mini-carla, and reports the scenario's verdict to colcon test.</description>
   <maintainer email="ms.kataoka@gmail.com">Masaya Kataoka</maintainer>
   <license>Apache-2.0</license>

@@ -63,7 +63,7 @@ def planner_adapter() -> Iterator[Callable[[PlannerConfig], PlannerAdapter]]:
 def planning_scenario(tmp_path: Path, request: pytest.FixtureRequest) -> Callable[..., ScenarioRun]:
     """Run a scenario with a planner pipeline as the ego's driver.
 
-    ``planning_scenario(policy, overrides, pythonpath=(), timeout_s=600)``; the test is
+    ``planning_scenario(policy, overrides, pythonpath=(), timeout_s=600, gate=False)``; the test is
     skipped when there is no scenario environment and no pipx to make one.
     """
     try:
@@ -77,6 +77,7 @@ def planning_scenario(tmp_path: Path, request: pytest.FixtureRequest) -> Callabl
         pythonpath: Sequence[str] = (),
         timeout_s: float = 600.0,
         name: Optional[str] = None,
+        gate: bool = False,
     ) -> ScenarioRun:
         test_name = name or request.node.name
         return run_planning_scenario(
@@ -87,6 +88,7 @@ def planning_scenario(tmp_path: Path, request: pytest.FixtureRequest) -> Callabl
             pythonpath=pythonpath,
             timeout_s=timeout_s,
             python=python,
+            gate=gate,
         )
 
     return run

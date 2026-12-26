@@ -1,0 +1,185 @@
+version: 1
+id: logical_stop_sign
+title: Stop sign, on any road that has one
+description: Stop at a stop line no traffic light governs, then go on across the junction, from each of
+  the grid's distances and speeds, on every route of the map with such a line. Passes when every case
+  has run and passed.
+timeout_seconds: 25.0
+map:
+  group: town10hd_opt
+  name: Town10HD_Opt
+  source: git+https://huggingface.co/datasets/AutowareFoundation/carla-ue5-maps@c834d5cbcefee0bdf6d7cb3694a2cbb3cab512f6#autoware_maps/Town10HD_Opt
+  directory: null
+  xodr_path: null
+  lanelet2_path: null
+  no_3d_model_lanelet_ids: []
+  signal_groups: []
+  traffic_signal_controllers: []
+entities:
+- id: ego
+  kind: ego
+  title: Ego
+  vehicle_type: vehicle.lincoln.mkz
+  size: null
+  initial_speed_kmh: ${initial_speed_kmh}
+  spawn:
+    mode: fixed
+    constraints: []
+    binding: null
+    lanelet_id: 0
+    s:
+      mode: fixed
+      value: 0.0
+      binding: null
+    t: 0.0
+    heading: 0.0
+    hidden: false
+  driven_by: autoware
+  goal: null
+actions: []
+assertions:
+  pass:
+  - id: stopped_then_went_on
+    type: all
+    params: {}
+    children:
+    - id: stopped
+      type: sticky
+      params: {}
+      children:
+      - id: standing_at_the_line
+        type: all
+        params: {}
+        children:
+        - id: standing
+          type: speed
+          params:
+            entity: ego
+            rule: less_than_or_equal
+            value: 0.1
+          children: []
+          searches: {}
+        - id: not_too_early
+          type: route_progress
+          params:
+            value: -7.5
+            anchor: junction:0:entry
+          children: []
+          searches: {}
+        - id: not_past_it
+          type: route_progress
+          params:
+            value: 2.5
+            anchor: junction:0:entry
+            rule: less_than_or_equal
+          children: []
+          searches: {}
+        searches: {}
+      searches: {}
+    - id: went_on
+      type: route_progress
+      params:
+        value: 10.0
+        anchor: junction:0:entry
+      children: []
+      searches: {}
+    searches: {}
+  fail:
+  - id: too_long
+    type: timeout
+    params:
+      timeout_seconds: 25.0
+    children: []
+    searches: {}
+route:
+  segments:
+  - kind: lane
+    length:
+      min: ${approach_m}
+      max: ${approach_m}
+    lanes_left: {}
+    lanes_right: {}
+    lanes_kerb: {}
+    lanes_offside: {}
+    opposite_lane: any
+    shape: any
+    stop_line: 'yes'
+    traffic_light_stop_line: any
+    private: any
+  - kind: junction
+    turn: any
+    traffic_light: 'no'
+    traffic_light_arrow: any
+    crossing_from_left: any
+    crossing_from_right: any
+    crossing_from_opposite: any
+    approach_from_left: any
+    approach_from_right: any
+    approach_from_opposite: any
+    crossing_from_kerb: any
+    crossing_from_offside: any
+    approach_from_kerb: any
+    approach_from_offside: any
+    form: any
+    crosswalk_entry: any
+    crosswalk_exit: any
+    private: any
+    sight_left: {}
+    sight_right: {}
+    sight_opposite: {}
+    sight_kerb: {}
+    sight_offside: {}
+  - kind: lane
+    length:
+      min: 13.0
+      max: 13.0
+    lanes_left: {}
+    lanes_right: {}
+    lanes_kerb: {}
+    lanes_offside: {}
+    opposite_lane: any
+    shape: any
+    stop_line: any
+    traffic_light_stop_line: any
+    private: any
+  ego_spawn_s: 0.0
+  ego_goal: true
+  ego_goal_margin: 0.0
+  match_index: 0
+  max_matches: 64
+gate:
+  min_runs: 4
+  min_success_rate: 1.0
+  min_case_coverage: 1.0
+  coverage_items: []
+  max_lateral_spread_m: 0.3
+  consistency_stations: 20
+  consistency_min_runs: 2
+parameters:
+- name: initial_speed_kmh
+  default: 0.0
+  unit: km/h
+  description: The ego's speed at the spawn.
+  min: 0.0
+  max: null
+- name: approach_m
+  default: 25.0
+  unit: m
+  description: How far before the stop line the ego starts.
+  min: 10.0
+  max: null
+sweep:
+  constraints:
+    initial_speed_kmh:
+    - type: values
+      values:
+      - 0.0
+      - 15.0
+    approach_m:
+    - type: values
+      values:
+      - 15.0
+      - 25.0
+ui:
+  actor_order: []
+  nodes: {}
