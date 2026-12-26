@@ -35,7 +35,8 @@ if(BUILD_TESTING)
   rclcpp_components_register_nodes(io_test_component "colcon_minicarla_test::test::Doubler")
   install(TARGETS io_test_component LIBRARY DESTINATION lib)
 
-  foreach(test_name native ground_truth launch_slice run_slot scenario_env scenario_test)
+  foreach(test_name
+      native ground_truth launch_slice run_slot scenario_env scenario_test trajectory_video)
     ament_add_pytest_test(test_${test_name} test/test_${test_name}.py
       TIMEOUT 60
       APPEND_ENV PYTHONPATH=${CMAKE_INSTALL_PREFIX}/${PYTHON_INSTALL_DIR}
@@ -54,6 +55,7 @@ if(BUILD_TESTING)
     LAUNCH_ARGS is_simulation:=true "vehicle_param_file:=${vehicle_info}"
     GLOBAL_PARAM_FILES "${vehicle_info}"
     TIMEOUT 300
+    VIDEO
   )
   # Everything but the mission planner: the scenario gives the route.
   add_planning_scenario_test(core_lane_driving_stop_sign ${core_planning}

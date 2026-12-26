@@ -22,7 +22,8 @@ ego's driver policy, and reads back the scenario's result JSON and the planner's
 record. With ``--multirun`` among the overrides the run is a batch, one case per sweep point:
 its ``batch_results.json`` is read instead, and the test passes when every case does. With
 ``--gate`` the scenario is a logical one: a batch of every concrete case the framework expands it
-to, which the framework's own ``scenario-gate`` then judges by the gate its document states. It is
+to, which the framework's own ``scenario-gate`` then judges by the gate its document states. With
+``--video`` every run is drawn as an MP4 (:mod:`~colcon_minicarla_test.trajectory_video`). It is
 what ``add_planning_scenario_test()`` (CMake) and the ``planning_scenario`` pytest fixture call.
 
 Command line (``ament_add_test`` runs it, see ``cmake/add_planning_scenario_test.cmake``)::
@@ -44,6 +45,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import site
 import subprocess
 import sys
@@ -73,6 +75,10 @@ BATCH_SUBDIR = "batch"
 GATE_PASSED = 0
 #: The runner's exit statuses after which the gate decides: every case passed, or some did not.
 BATCH_FINISHED = (0, 1)
+#: ``1`` draws the videos of every test, ``--video`` or not.
+VIDEO_ENV = "AUTOWARE_PLANNING_SCENARIO_VIDEO"
+#: For all the videos of a test: ``add_planning_scenario_test()`` allows for it on top of TIMEOUT.
+VIDEO_TIMEOUT_S = 300.0
 
 
 def is_multirun(overrides: Sequence[str]) -> bool:
@@ -108,6 +114,8 @@ class ScenarioRun:
     cases: Optional[list[dict[str, Any]]] = None
     #: What ``scenario-gate`` found (its ``--json``), ``None`` for a run it does not judge.
     gate: Optional[dict[str, Any]] = None
+    #: The MP4s of the run, or of a batch's cases, when they were asked for.
+    videos: list[Path] = field(default_factory=list)
 
     @property
     def _batch_finished(self) -> bool:
@@ -153,13 +161,18 @@ class ScenarioRun:
                 for group, v in spins.items()
             },
         }
+        if self.videos:
+            summary["videos"] = [str(video) for video in self.videos]
         if self.cases is not None:
+            videos = {video.stem: str(video) for video in self.videos}
             summary["cases"] = [
                 {
                     "case": case_label(case),
                     "passed": bool(case.get("passed")),
                     "message": str(case.get("message", "")),
                     "sim_time_s": case.get("elapsed_seconds"),
+                    # The case's files are named by its stem.
+                    **({"video": videos[case["stem"]]} if case.get("stem") in videos else {}),
                 }
                 for case in self.cases
             ]
@@ -250,6 +263,28 @@ def batch_overrides(overrides: Sequence[str]) -> list[str]:
     return batch if is_multirun(batch) else ["--multirun", *batch]
 
 
+def draw_videos(output_dir: Path, timeout_s: float = VIDEO_TIMEOUT_S) -> list[Path]:
+    """Draw every trajectory log under *output_dir* as an MP4 beside it; return the videos.
+
+    A video that cannot be drawn is only reported: the scenario's verdict stands without it.
+    """
+    command = [sys.executable, "-m", "colcon_minicarla_test.trajectory_video", str(output_dir)]
+    # Its messages go to the test's own output. A process group of its own: the processes it draws
+    # with, and ffmpeg, end with it.
+    with subprocess.Popen(command, stdout=sys.stderr, start_new_session=True) as process:
+        try:
+            if process.wait(timeout_s):
+                print("[scenario_test] not every video was drawn", file=sys.stderr)
+        except BaseException as error:
+            os.killpg(process.pid, signal.SIGKILL)
+            for partial in output_dir.rglob("*.mp4.part"):
+                partial.unlink()
+            if not isinstance(error, subprocess.TimeoutExpired):
+                raise
+            print(f"[scenario_test] videos: stopped after {timeout_s} s", file=sys.stderr)
+    return sorted(output_dir.rglob("*.mp4"))
+
+
 def run_planning_scenario(
     name: str,
     policy: str,
@@ -260,6 +295,7 @@ def run_planning_scenario(
     timeout_s: float = 600.0,
     python: Optional[Path] = None,
     gate: bool = False,
+    video: bool = False,
 ) -> ScenarioRun:
     """Run one scenario with *policy* (``module:factory``) driving the ego.
 
@@ -268,7 +304,8 @@ def run_planning_scenario(
     The simulator's ports and the ROS domain are a slot of the run's own
     (:mod:`~colcon_minicarla_test.run_slot`), unless *overrides* or *env* name them.
     *pythonpath* is where *policy*'s module is. With *gate*, the scenario is a logical one: every
-    case of it runs, and the gate in its document decides instead of the cases.
+    case of it runs, and the gate in its document decides instead of the cases. With *video*, or
+    ``AUTOWARE_PLANNING_SCENARIO_VIDEO=1``, every run is drawn as an MP4 beside its log.
     """
     if gate:
         overrides = batch_overrides(overrides)
@@ -348,6 +385,8 @@ def run_planning_scenario(
         run.planning_records = [
             json.loads(line) for line in records.read_text().splitlines() if line
         ]
+    if video or os.environ.get(VIDEO_ENV, "0") == "1":
+        run.videos = draw_videos(output_dir)
     return run
 
 
@@ -478,6 +517,7 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="run every case of the logical scenario and judge it by its document's gate",
     )
+    parser.add_argument("--video", action="store_true", help="draw every run as an MP4")
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--junit", type=Path)
     parser.add_argument("--timeout", type=float, default=600.0)
@@ -522,6 +562,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         timeout_s=args.timeout,
         python=python,
         gate=args.gate,
+        video=args.video,
     )
     if args.junit:
         write_junit(args.junit, run, args.name)

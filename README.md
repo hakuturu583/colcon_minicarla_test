@@ -92,6 +92,26 @@ Each test leaves its output in
 `build/<package>/planning_scenario/<test>/`: the scenario's result, a log, and one record per
 tick of the planners.
 
+### Videos
+
+With `VIDEO` in `add_planning_scenario_test()` the test also draws its run as an MP4: the map, the
+ego with its route and plan, the other traffic and the traffic lights from above, and the verdict
+at the end. To get the videos of every test without touching its CMake:
+
+```bash
+AUTOWARE_PLANNING_SCENARIO_VIDEO=1 colcon test --packages-select <your package>
+```
+
+`<scenario>.mp4` is beside the `<scenario>.trajectory.jsonl` it is drawn from (in a batch, one per
+case), and `summary.json` says which case each one shows. A video that cannot be drawn does not fail the test. Logs of
+earlier runs can be drawn too, a file or every one under a directory:
+
+```bash
+python3 -m colcon_minicarla_test.trajectory_video build/<package>/planning_scenario
+```
+
+`--width-m` sets how much of the road is in view (100 m), `--size` and `--fps` the video's format.
+
 ## Limits
 
 - Traffic lights are not mapped onto the Lanelet2 map: planners get an empty message.

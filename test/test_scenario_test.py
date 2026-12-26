@@ -183,6 +183,45 @@ def test_a_batch_that_did_not_finish_fails_whatever_the_gate_says(tmp_path, retu
     assert _junit(run, tmp_path)[1] == [("stop_sign", True)]
 
 
+@pytest.mark.parametrize("asked", ["argument", "environment", None])
+def test_the_videos_are_drawn_when_asked_for(fake_python, tmp_path, monkeypatch, asked):
+    video = tmp_path / "out" / "Scenario.mp4"
+    monkeypatch.setattr(scenario_test, "draw_videos", lambda output_dir: [video])
+    monkeypatch.setenv(scenario_test.VIDEO_ENV, "1" if asked == "environment" else "0")
+    run = scenario_test.run_planning_scenario(
+        "stop_sign",
+        "pkg:factory",
+        ["scenario=stop_sign"],
+        tmp_path / "out",
+        python=fake_python(_case(True, 29)),
+        video=asked == "argument",
+    )
+    assert run.passed
+    assert run.summary().get("videos") == ([str(video)] if asked else None)
+
+
+def test_a_video_that_cannot_be_drawn_is_only_reported(tmp_path, capfd):
+    (tmp_path / "Scenario.trajectory.jsonl").write_text("{}\n")
+    assert scenario_test.draw_videos(tmp_path) == []
+    assert "not every video was drawn" in capfd.readouterr().err
+
+
+def test_videos_that_take_too_long_are_given_up(tmp_path, capfd):
+    (tmp_path / "Scenario.mp4.part").write_text("half")
+    assert scenario_test.draw_videos(tmp_path, timeout_s=0.0) == []
+    assert "stopped after" in capfd.readouterr().err
+    assert not list(tmp_path.iterdir())
+
+
+def test_the_summary_says_which_case_a_video_shows(tmp_path):
+    run = scenario_test.ScenarioRun(
+        name="stop_sign", returncode=0, output_dir=tmp_path, wall_time_s=1.0, command=[]
+    )
+    run.cases = [{**_case(True, 29), "stem": "S"}, {**_case(True, 39), "stem": "S-1"}]
+    run.videos = [tmp_path / "S-1.mp4"]
+    assert [c.get("video") for c in run.summary()["cases"]] == [None, str(tmp_path / "S-1.mp4")]
+
+
 def test_no_result_fails_as_one_case(tmp_path):
     run = scenario_test.ScenarioRun(
         name="stop_sign", returncode=1, output_dir=tmp_path, wall_time_s=1.0, command=[]
