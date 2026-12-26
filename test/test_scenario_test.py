@@ -14,6 +14,7 @@
 """The scenario test wrapper's reading of a run and of a batch, against a fake runner."""
 
 import json
+import os
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -35,6 +36,11 @@ if "--markdown" in args:  # `-m autoware_carla_scenario.gate.evaluate`
         sys.exit("no gate record to judge")
     Path(args[args.index("--json") + 1]).write_text(gate.read_text())
     sys.exit(0 if all(v["passed"] for v in json.loads(gate.read_text())["verdicts"]) else 1)
+if len(args) == 1:  # `-m autoware_carla_scenario.trajectory_video <output dir>`
+    logs = list(Path(args[0]).rglob("*.trajectory.jsonl"))
+    for log in logs:
+        Path(str(log).replace(".trajectory.jsonl", ".mp4")).touch()
+    sys.exit(0 if logs else "no trajectory log found")
 dirs = dict(a.split("=", 1) for a in args if a.startswith("hydra."))
 if "--multirun" in args:
     out = Path(dirs["hydra.sweep.dir"])
@@ -44,6 +50,7 @@ if "--multirun" in args:
     sys.exit(0 if all(c["passed"] for c in cases) else 1)
 out = Path(dirs["hydra.run.dir"])
 (out / "Scenario_result.json").write_text(json.dumps(cases[0]))
+(out / "Scenario.trajectory.jsonl").touch()
 sys.exit(0 if cases[0]["passed"] else 1)
 """
 
@@ -186,7 +193,6 @@ def test_a_batch_that_did_not_finish_fails_whatever_the_gate_says(tmp_path, retu
 @pytest.mark.parametrize("asked", ["argument", "environment", None])
 def test_the_videos_are_drawn_when_asked_for(fake_python, tmp_path, monkeypatch, asked):
     video = tmp_path / "out" / "Scenario.mp4"
-    monkeypatch.setattr(scenario_test, "draw_videos", lambda output_dir: [video])
     monkeypatch.setenv(scenario_test.VIDEO_ENV, "1" if asked == "environment" else "0")
     run = scenario_test.run_planning_scenario(
         "stop_sign",
@@ -200,17 +206,21 @@ def test_the_videos_are_drawn_when_asked_for(fake_python, tmp_path, monkeypatch,
     assert run.summary().get("videos") == ([str(video)] if asked else None)
 
 
-def test_a_video_that_cannot_be_drawn_is_only_reported(tmp_path, capfd):
-    (tmp_path / "Scenario.trajectory.jsonl").write_text("{}\n")
-    assert scenario_test.draw_videos(tmp_path) == []
-    assert "not every video was drawn" in capfd.readouterr().err
+def test_a_video_that_cannot_be_drawn_is_only_reported(fake_python, tmp_path, capfd):
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert scenario_test.draw_videos(fake_python(), empty, dict(os.environ)) == []
+    err = capfd.readouterr().err
+    assert "no trajectory log found" in err and "not every video was drawn" in err
 
 
-def test_videos_that_take_too_long_are_given_up(tmp_path, capfd):
-    (tmp_path / "Scenario.mp4.part").write_text("half")
-    assert scenario_test.draw_videos(tmp_path, timeout_s=0.0) == []
+def test_videos_that_take_too_long_are_given_up(fake_python, tmp_path, capfd):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "Scenario.mp4.part").write_text("half")
+    assert scenario_test.draw_videos(fake_python(), out, dict(os.environ), timeout_s=0.0) == []
     assert "stopped after" in capfd.readouterr().err
-    assert not list(tmp_path.iterdir())
+    assert not list(out.iterdir())
 
 
 def test_the_summary_says_which_case_a_video_shows(tmp_path):

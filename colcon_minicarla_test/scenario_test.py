@@ -23,7 +23,7 @@ record. With ``--multirun`` among the overrides the run is a batch, one case per
 its ``batch_results.json`` is read instead, and the test passes when every case does. With
 ``--gate`` the scenario is a logical one: a batch of every concrete case the framework expands it
 to, which the framework's own ``scenario-gate`` then judges by the gate its document states. With
-``--video`` every run is drawn as an MP4 (:mod:`~colcon_minicarla_test.trajectory_video`). It is
+``--video`` the framework's ``scenario-video`` draws every run as an MP4. It is
 what ``add_planning_scenario_test()`` (CMake) and the ``planning_scenario`` pytest fixture call.
 
 Command line (``ament_add_test`` runs it, see ``cmake/add_planning_scenario_test.cmake``)::
@@ -263,15 +263,19 @@ def batch_overrides(overrides: Sequence[str]) -> list[str]:
     return batch if is_multirun(batch) else ["--multirun", *batch]
 
 
-def draw_videos(output_dir: Path, timeout_s: float = VIDEO_TIMEOUT_S) -> list[Path]:
-    """Draw every trajectory log under *output_dir* as an MP4 beside it; return the videos.
+def draw_videos(
+    python: Path, output_dir: Path, env: dict[str, str], timeout_s: float = VIDEO_TIMEOUT_S
+) -> list[Path]:
+    """Have the framework's ``scenario-video`` draw every trajectory log under *output_dir*.
+
+    Return the videos, each an MP4 beside its log.
 
     A video that cannot be drawn is only reported: the scenario's verdict stands without it.
     """
-    command = [sys.executable, "-m", "colcon_minicarla_test.trajectory_video", str(output_dir)]
+    command = [str(python), "-m", "autoware_carla_scenario.trajectory_video", str(output_dir)]
     # Its messages go to the test's own output. A process group of its own: the processes it draws
     # with, and ffmpeg, end with it.
-    with subprocess.Popen(command, stdout=sys.stderr, start_new_session=True) as process:
+    with subprocess.Popen(command, env=env, stdout=sys.stderr, start_new_session=True) as process:
         try:
             if process.wait(timeout_s):
                 print("[scenario_test] not every video was drawn", file=sys.stderr)
@@ -386,7 +390,7 @@ def run_planning_scenario(
             json.loads(line) for line in records.read_text().splitlines() if line
         ]
     if video or os.environ.get(VIDEO_ENV, "0") == "1":
-        run.videos = draw_videos(output_dir)
+        run.videos = draw_videos(python, output_dir, run_env)
     return run
 
 

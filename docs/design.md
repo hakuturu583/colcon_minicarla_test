@@ -216,13 +216,12 @@ whatever the records it left say, and when there is nothing to judge (no gate in
 The runner expands a scenario only in a batch and makes a batch only of a pattern, so
 `stop_sign` is passed as `stop_sig[n]`, which matches nothing else.
 
-With `VIDEO` (`--video`), or `AUTOWARE_PLANNING_SCENARIO_VIDEO=1`, `trajectory_video.py` draws the
-framework's own log of each run (`*.trajectory.jsonl`) as an MP4 once the run is over, so it costs
-the closed loop nothing, and a run that was killed still has a video up to there. It is a process
-of its own, on the ROS Python, that needs Pillow and `ffmpeg` only; when it fails or takes longer
-than 300 s in all, the verdict stands and the test's output says so. The map is the Lanelet2 file
-the log names, through its nodes' `local_x` / `local_y`; without one (an OpenDRIVE-only
-scenario) the traffic is drawn alone.
+With `VIDEO` (`--video`), or `AUTOWARE_PLANNING_SCENARIO_VIDEO=1`, the framework's `scenario-video`
+draws each run's own log (`*.trajectory.jsonl`) as an MP4 once the run is over, as `scenario-gate`
+judges a batch: in the scenario environment, so this package knows neither the log's format nor
+how to draw it. It costs the closed loop nothing, and a run that was killed still has a video up to
+there. When it fails (no `ffmpeg`, a framework release without `scenario-video`) or takes longer
+than 300 s in all, the verdict stands and the test's output says so.
 
 Tests may run side by side (colcon tests packages in parallel): each run takes a slot of its
 own, a range of ports for its mini-carla and a ROS domain (`run_slot.py`).

@@ -35,8 +35,7 @@ if(BUILD_TESTING)
   rclcpp_components_register_nodes(io_test_component "colcon_minicarla_test::test::Doubler")
   install(TARGETS io_test_component LIBRARY DESTINATION lib)
 
-  foreach(test_name
-      native ground_truth launch_slice run_slot scenario_env scenario_test trajectory_video)
+  foreach(test_name native ground_truth launch_slice run_slot scenario_env scenario_test)
     ament_add_pytest_test(test_${test_name} test/test_${test_name}.py
       TIMEOUT 60
       APPEND_ENV PYTHONPATH=${CMAKE_INSTALL_PREFIX}/${PYTHON_INSTALL_DIR}

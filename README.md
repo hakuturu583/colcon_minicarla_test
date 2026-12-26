@@ -102,15 +102,11 @@ at the end. To get the videos of every test without touching its CMake:
 AUTOWARE_PLANNING_SCENARIO_VIDEO=1 colcon test --packages-select <your package>
 ```
 
-`<scenario>.mp4` is beside the `<scenario>.trajectory.jsonl` it is drawn from (in a batch, one per
-case), and `summary.json` says which case each one shows. A video that cannot be drawn does not fail the test. Logs of
-earlier runs can be drawn too, a file or every one under a directory:
-
-```bash
-python3 -m colcon_minicarla_test.trajectory_video build/<package>/planning_scenario
-```
-
-`--width-m` sets how much of the road is in view (100 m), `--size` and `--fps` the video's format.
+The scenario framework draws them, with its
+[`scenario-video`](https://github.com/autowarefoundation/autoware_carla_scenario), so the scenario
+package has to pin a release of the framework that has it. `<scenario>.mp4` is beside the
+`<scenario>.trajectory.jsonl` it is drawn from (in a batch, one per case), and `summary.json` says
+which case each one shows. A video that cannot be drawn does not fail the test; its output says why.
 
 ## Limits
 
