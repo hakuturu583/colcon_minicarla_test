@@ -27,6 +27,10 @@ jobs:
       - name: Relax the CycloneDDS socket buffer minimum
         run: sed -i 's|min="10MB"|min="default"|' "${CYCLONEDDS_URI#file://}"
 
+      # package.xml's dependency for the videos, which the image may not have.
+      - name: Install ffmpeg
+        run: apt-get update && apt-get install -y --no-install-recommends ffmpeg
+
       - name: Build
         run: |
           source /opt/ros/jazzy/setup.bash

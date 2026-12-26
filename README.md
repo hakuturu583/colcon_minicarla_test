@@ -92,6 +92,22 @@ Each test leaves its output in
 `build/<package>/planning_scenario/<test>/`: the scenario's result, a log, and one record per
 tick of the planners.
 
+### Videos
+
+With `VIDEO` in `add_planning_scenario_test()` the test also draws its run as an MP4: the map, the
+ego with its route and plan, the other traffic and the traffic lights from above, and the verdict
+at the end. To get the videos of every test without touching its CMake:
+
+```bash
+AUTOWARE_PLANNING_SCENARIO_VIDEO=1 colcon test --packages-select <your package>
+```
+
+The scenario framework draws them, with its
+[`scenario-video`](https://github.com/autowarefoundation/autoware_carla_scenario), so the scenario
+package has to pin a release of the framework that has it. `<scenario>.mp4` is beside the
+`<scenario>.trajectory.jsonl` it is drawn from (in a batch, one per case), and `summary.json` says
+which case each one shows. A video that cannot be drawn does not fail the test; its output says why.
+
 ## Limits
 
 - Traffic lights are not mapped onto the Lanelet2 map: planners get an empty message.

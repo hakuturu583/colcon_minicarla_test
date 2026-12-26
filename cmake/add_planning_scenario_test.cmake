@@ -28,6 +28,9 @@
 #   [GATE]                              SCENARIO is a logical scenario: run every case the
 #                                       framework expands it to, and pass when the gate its
 #                                       document states does (scenario-gate); TIMEOUT is for all
+#   [VIDEO]                             draw every run as an MP4, a bird's-eye view, beside its
+#                                       trajectory log; AUTOWARE_PLANNING_SCENARIO_VIDEO=1 in the
+#                                       environment of colcon test does so for every test
 #   [MAP <map config, e.g. town10hd_opt>]
 #   LAUNCH_FILE <file>                  in the package's launch directory
 #   [LAUNCH_PACKAGE <package>]          default: this package
@@ -51,13 +54,13 @@
 #   POLICY <module:factory>       returns a colcon_minicarla_test.carla_scenario.PlanningScenarioDriver
 #   [PYTHONPATH <dir> ...]        where the module is (default: test/scenario)
 #
-# The run's output (result JSON, per-tick planner record, log, summary.json) is
+# The run's output (result JSON, per-tick planner record, log, summary.json, videos) is
 # in ${CMAKE_BINARY_DIR}/planning_scenario/<name>.
 function(add_planning_scenario_test name)
   # Options passed on to colcon_minicarla_test.scenario_test, and their flags there.
   set(slice_single LAUNCH_PACKAGE OUTPUT_TOPIC MAP_SOURCE)
   set(slice_multi LAUNCH_ARGS GLOBAL_PARAM_FILES INCLUDE_NODES EXCLUDE_NODES REMAPS PARAMS)
-  cmake_parse_arguments(PARSE_ARGV 1 pst "GATE"
+  cmake_parse_arguments(PARSE_ARGV 1 pst "GATE;VIDEO"
     "SCENARIO;SCENARIO_PACKAGE;MAP;TIMEOUT;LAUNCH_FILE;POLICY;${slice_single}"
     "PYTHONPATH;ARGS;ENV;${slice_multi}")
   if(pst_UNPARSED_ARGUMENTS)
@@ -111,6 +114,9 @@ function(add_planning_scenario_test name)
   if(pst_GATE)
     list(APPEND cmd --gate)
   endif()
+  if(pst_VIDEO)
+    list(APPEND cmd --video)
+  endif()
   foreach(item IN LISTS pst_ENV)
     list(APPEND cmd --env "${item}")
   endforeach()
@@ -121,8 +127,9 @@ function(add_planning_scenario_test name)
   list(APPEND cmd ${pst_ARGS})
 
   # The runner stops the scenario at TIMEOUT itself, and pipx at INSTALL_TIMEOUT_S
-  # (scenario_env.py, 600 s); this is the backstop.
-  math(EXPR ctest_timeout "${pst_TIMEOUT} + 660")
+  # (scenario_env.py, 600 s), and the videos at VIDEO_TIMEOUT_S (scenario_test.py, 300 s); this
+  # is the backstop.
+  math(EXPR ctest_timeout "${pst_TIMEOUT} + 960")
   ament_add_test(${name}
     COMMAND ${cmd}
     RESULT_FILE "${result_file}"

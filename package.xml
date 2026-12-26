@@ -26,6 +26,7 @@
   <exec_depend>autoware_planning_msgs</exec_depend>
   <exec_depend>builtin_interfaces</exec_depend>
   <exec_depend>diagnostic_msgs</exec_depend>
+  <exec_depend>ffmpeg</exec_depend>
   <exec_depend>geometry_msgs</exec_depend>
   <exec_depend>launch</exec_depend>
   <exec_depend>launch_ros</exec_depend>

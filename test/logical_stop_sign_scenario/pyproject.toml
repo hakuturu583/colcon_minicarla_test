@@ -8,7 +8,7 @@ version = "0.1.0"
 requires-python = ">=3.10"
 dependencies = [
   # For the release of the framework it pins and for conf/planning_test.
-  "stop-sign-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@fccf949031b13df219eb5d2e85d566dad8ee258f",
+  "stop-sign-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@b6bd5fad48326864632be740c5d0a435c73ed33b",
 ]
 
 [project.entry-points."autoware_carla_scenario.scenarios"]

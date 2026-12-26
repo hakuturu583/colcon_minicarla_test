@@ -54,6 +54,7 @@ if(BUILD_TESTING)
     LAUNCH_ARGS is_simulation:=true "vehicle_param_file:=${vehicle_info}"
     GLOBAL_PARAM_FILES "${vehicle_info}"
     TIMEOUT 300
+    VIDEO
   )
   # Everything but the mission planner: the scenario gives the route.
   add_planning_scenario_test(core_lane_driving_stop_sign ${core_planning}
