@@ -256,8 +256,8 @@ add_planning_scenario_test(core_behavior_stop_sign
    planner's) is an error only for the nodes that use it.
 2. **Cut**: `INCLUDE_NODES` / `EXCLUDE_NODES` by node name; `REMAPS` prepends remappings (ROS
    applies the first matching rule) to bypass a cut-out node; `PARAMS` override per node.
-   They go in a parameter file under the node's full name, as launch gives a `<param>`: ROS lets
-   a value for `/**`, which `-p` sets, lose to that one.
+   They go in a parameter file under both the node's full name, as launch gives a `<param>`,
+   and `/**`, as most parameter files do: of these two, ROS lets the one first named later win.
 3. **Discover** (`discover_endpoints`): the slice and its providers (Autoware's Lanelet2 map
    loader, from the scenario's map) are loaded once (once per batch, too) and the ROS graph gives what each node
    publishes and subscribes to.

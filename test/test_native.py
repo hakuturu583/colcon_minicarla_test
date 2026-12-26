@@ -89,13 +89,17 @@ def test_timer_runs_on_the_published_sim_time():
         assert updates == [1, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20], updates
 
 
-def test_parameters_win_over_the_launch_files(tmp_path):
-    # As launch passes a node's <param>: in a file, under the node's full name.
-    launch = tmp_path / "launch_params"
-    launch.write_text("/ns/doubler: {ros__parameters: {rate_hz: 10.0, use_sim_time: false}}")
+@pytest.mark.parametrize("names", [("/**", "/ns/doubler"), ("/ns/doubler", "/**")])
+def test_parameters_win_over_the_launch_files(tmp_path, names):
+    # A launch file's <param> comes under the node's full name, a parameter file's mostly under
+    # /**. Of the two, ROS lets the one first named later win.
     config = make_config(use_intra_process_comms=False, rate_hz=5.0)
     config.components[0].namespace = "/ns"
-    config.components[0].launch_parameter_args = ["--params-file", str(launch)]
+    config.components[0].launch_parameter_args = []
+    for i, name in enumerate(names):
+        path = tmp_path / f"{i}.yaml"
+        path.write_text(f"{name}: {{ros__parameters: {{rate_hz: 10.0, use_sim_time: false}}}}")
+        config.components[0].launch_parameter_args += ["--params-file", str(path)]
     with PlannerAdapter(config) as planner:
         ticks = [planner.tick(planner.make_input(100.0 + 0.05 * i)) for i in range(1, 21)]
     # 5 Hz in 20 Hz ticks of sim time, after the first tick's jump.

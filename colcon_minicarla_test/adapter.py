@@ -35,6 +35,7 @@ import logging
 import os
 from pathlib import Path
 import tempfile
+import textwrap
 import time
 from typing import Any
 from typing import Callable
@@ -120,15 +121,18 @@ class ComponentConfig:
         return args
 
     def _own_parameter_file(self) -> str:
-        """Write ``parameters`` and ``use_sim_time`` to a file under the node's full name.
+        """Write ``parameters`` and ``use_sim_time`` to a file, for every node and for this one.
 
-        launch writes a ``<param>`` the same way, and ROS prefers a value given to a node's name
-        to any given to every node, however late: ``-p name:=value`` would lose to it.
+        A launch file's ``<param>`` comes under the node's full name, a parameter file's mostly
+        under ``/**``. Of the two, the one first named later in the arguments wins, whatever is
+        added to the other after it (as ``-p name:=value`` is to ``/**``), so both get the values.
         """
         name = self.fully_qualified_name
         path = Path(_PARAMETER_FILES.name, name.strip("/").replace("/", ".") + ".yaml")
-        parameters = {**self.parameters, "use_sim_time": True}
-        path.write_text(yaml.safe_dump({name: {"ros__parameters": parameters}}), encoding="utf-8")
+        own = yaml.safe_dump({"ros__parameters": {**self.parameters, "use_sim_time": True}})
+        # Twice as text: dumped together, the second would be a YAML alias, which ROS refuses.
+        text = "".join(f"{key}:\n{textwrap.indent(own, '  ')}" for key in ("/**", name))
+        path.write_text(text, encoding="utf-8")
         return str(path)
 
     @property
