@@ -274,6 +274,11 @@ class PlannerAdapter:
         loader = getattr(self, "_loader", None)
         if loader is not None:
             loader.unload_all()
+        # Every node goes before the context does, even if the caller keeps this adapter: the next
+        # one initialises the same default context again, under any node still alive.
+        del loader
+        self._loader = self._io_executor = self._io = None
+        self._executors = {}
         context = getattr(self, "_context", None)
         if context is not None:
             context.shutdown()

@@ -20,6 +20,9 @@ publishes, and inputs reach both a callback subscription and a polled one within
 """
 
 import math
+import subprocess
+import sys
+import textwrap
 
 from colcon_minicarla_test import ComponentConfig
 from colcon_minicarla_test import PlannerAdapter
@@ -172,3 +175,36 @@ def test_no_tick_no_work():
         assert not output.updated("timer")
         output = planner.tick(planner.make_input(1.1))
         assert output.updated("timer")
+
+
+def test_a_node_that_unloads_its_plugins_is_closed():
+    # mission_planner unloads its plugin library in its destructor, before the base Node lets go of
+    # the subscription the plugin made on it. In a process of its own: a regression is a crash.
+    # Twice, as in a batch: the libraries must be loadable again, and the first adapter, which
+    # `planner` still names while the second starts, must have let go of its nodes.
+    script = """
+        from ament_index_python.packages import get_package_share_directory as share
+        from colcon_minicarla_test import ComponentConfig, PlannerAdapter, PlannerConfig
+
+        mission_planner = ComponentConfig(
+            package="autoware_mission_planner",
+            plugin="autoware::mission_planner::MissionPlanner",
+            name="mission_planner",
+            executor="mission_planner",
+            parameter_files=[
+                share("autoware_mission_planner") + "/config/mission_planner.param.yaml",
+                share("autoware_test_utils") + "/config/test_vehicle_info.param.yaml",
+            ],
+            use_intra_process_comms=False,
+        )
+        config = PlannerConfig(components=[mission_planner], execution_order=["mission_planner"])
+        for _ in range(2):
+            with PlannerAdapter(config) as planner:
+                planner.tick(planner.make_input(1.0))
+        print("closed")
+    """
+    run = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)], capture_output=True, text=True, timeout=50
+    )
+    assert run.returncode == 0, f"exit {run.returncode}: {run.stderr[-2000:]}"
+    assert "closed" in run.stdout
