@@ -178,17 +178,18 @@ def test_no_tick_no_work():
 
 
 def test_a_node_that_unloads_its_plugins_is_closed():
-    # mission_planner unloads its plugin library in its destructor, before the base Node lets go of
-    # the subscription the plugin made on it. In a process of its own: a regression is a crash.
+    # Up to Autoware Core 1.9, mission_planner unloads its plugin library in its destructor, before
+    # the base Node lets go of the subscription the plugin made on it. In a process of its own: a regression is a crash.
     # Twice, as in a batch: the libraries must be loadable again, and the first adapter, which
     # `planner` still names while the second starts, must have let go of its nodes.
     script = """
         from ament_index_python.packages import get_package_share_directory as share
         from colcon_minicarla_test import ComponentConfig, PlannerAdapter, PlannerConfig
+        from colcon_minicarla_test.launch_slice import resolve_plugin
 
         mission_planner = ComponentConfig(
             package="autoware_mission_planner",
-            plugin="autoware::mission_planner::MissionPlanner",
+            plugin=resolve_plugin("autoware_mission_planner", "mission_planner"),
             name="mission_planner",
             executor="mission_planner",
             parameter_files=[
