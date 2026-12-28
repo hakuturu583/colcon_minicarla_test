@@ -18,6 +18,7 @@ pybind11_add_module(_native src/python_bindings.cpp)
 target_link_libraries(_native PRIVATE
   rclcpp::rclcpp
   rclcpp_components::component_manager
+  ${CMAKE_DL_LIBS}
 )
 install(TARGETS _native DESTINATION "${PYTHON_INSTALL_DIR}/${PROJECT_NAME}")
 

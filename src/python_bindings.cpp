@@ -37,6 +37,9 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <dlfcn.h>
+#include <link.h>
+
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -64,6 +67,50 @@ rclcpp::QoS make_qos(const size_t depth, const bool reliable, const bool transie
   transient_local ? qos.transient_local() : qos.durability_volatile();
   return qos;
 }
+
+/// Keeps every shared library that is loaded now loaded for as long as it lives.
+///
+/// A node that owns a pluginlib::ClassLoader (mission_planner) unloads its plugins' library in its
+/// own destructor, before rclcpp::Node's. If a plugin created a subscription or a timer on the
+/// node, the node's callback group still holds a weak_ptr to it, whose control block is code of
+/// that library: ~CallbackGroup then calls into unmapped memory.
+class LoadedLibraries
+{
+public:
+  LoadedLibraries()
+  {
+    std::vector<std::string> names;
+    dl_iterate_phdr(
+      [](dl_phdr_info * info, size_t, void * data) {
+        if (info->dlpi_name && *info->dlpi_name) {
+          static_cast<std::vector<std::string> *>(data)->emplace_back(info->dlpi_name);
+        }
+        return 0;
+      },
+      &names);
+    for (const auto & name : names) {
+      // RTLD_NOLOAD: only another reference to what is there (none for the vDSO).
+      if (void * handle = dlopen(name.c_str(), RTLD_LAZY | RTLD_NOLOAD)) {
+        handles_.push_back(handle);
+      }
+    }
+  }
+
+  ~LoadedLibraries()
+  {
+    for (void * handle : handles_) {
+      dlclose(handle);
+    }
+  }
+
+  LoadedLibraries(const LoadedLibraries &) = delete;
+  LoadedLibraries & operator=(const LoadedLibraries &) = delete;
+  LoadedLibraries(LoadedLibraries &&) = delete;
+  LoadedLibraries & operator=(LoadedLibraries &&) = delete;
+
+private:
+  std::vector<void *> handles_;
+};
 }  // namespace
 
 class Context
@@ -96,6 +143,8 @@ public:
     if (context_ && context_->is_valid()) {
       context_->shutdown("colcon_minicarla_test: planning scenario test finished");
     }
+    // Shut down once: the default context may be the next session's by the time this is destroyed.
+    context_.reset();
   }
 
   std::shared_ptr<rclcpp::Context> get() const { return context_; }
@@ -219,6 +268,11 @@ public:
 
   void unload_all()
   {
+    if (components_.empty()) {
+      return;
+    }
+    // Until every node is gone, whatever its destructor unloads.
+    const LoadedLibraries libraries;
     // Last loaded first, as a container tears down.
     while (!components_.empty()) {
       auto & component = components_.back();
