@@ -34,7 +34,11 @@ if(BUILD_TESTING)
   target_link_libraries(io_test_component
     rclcpp::rclcpp rclcpp_components::component ${std_msgs_TARGETS})
   rclcpp_components_register_nodes(io_test_component "colcon_minicarla_test::test::Doubler")
-  install(TARGETS io_test_component LIBRARY DESTINATION lib)
+  add_library(timer_test_component SHARED test/timer_test_component.cpp)
+  target_link_libraries(timer_test_component
+    rclcpp::rclcpp rclcpp_components::component ${std_msgs_TARGETS})
+  rclcpp_components_register_nodes(timer_test_component "colcon_minicarla_test::test::Timers")
+  install(TARGETS io_test_component timer_test_component LIBRARY DESTINATION lib)
 
   # A node that unloads its own plugin. With GNU_UNIQUE symbols in the plugin, glibc would never
   # unload it, and there would be nothing to test.

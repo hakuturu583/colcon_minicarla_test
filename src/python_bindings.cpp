@@ -18,7 +18,10 @@
 // from Python, in the test's own process, on the test's own thread:
 //
 // - Context:        rclcpp's default context (not rclpy's)
-// - Executor:       rclcpp::executors::SingleThreadedExecutor, spun only on call
+// - Executor:       rclcpp::executors::SingleThreadedExecutor, spun only on call, plus what
+//                    stepping time needs: /clock first, then messages, then timers, in a
+//                    defined order, and when the next timer is due (wall timers included,
+//                    which are moved onto the stepped time)
 // - ComponentLoader: rclcpp_components::ComponentManager's public loading API
 //                    (get_component_resources + create_component_factory)
 // - IoNode:         an rclcpp::Node whose publishers / subscriptions carry
@@ -30,6 +33,7 @@
 
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/serialized_message.hpp>
+#include <rclcpp/wait_set.hpp>
 #include <rclcpp_components/component_manager.hpp>
 #include <rclcpp_components/node_factory.hpp>
 #include <rclcpp_components/node_instance_wrapper.hpp>
@@ -37,11 +41,16 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
 
+#include <rcl/time.h>
+#include <rcl/timer.h>
 #include <dlfcn.h>
 #include <link.h>
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
@@ -67,6 +76,36 @@ rclcpp::QoS make_qos(const size_t depth, const bool reliable, const bool transie
   transient_local ? qos.transient_local() : qos.durability_volatile();
   return qos;
 }
+
+/// The time of the wall timers that were moved onto the stepped time: only the test moves it.
+std::atomic<rcl_time_point_value_t> stepped_steady_time{0};
+
+rcl_ret_t get_stepped_steady_time(void * /*data*/, rcl_time_point_value_t * now)
+{
+  *now = stepped_steady_time.load();
+  return RCL_RET_OK;
+}
+
+/// The clock of a wall timer that still runs on the machine's time; null for any other timer.
+rcl_clock_t * real_steady_clock(rclcpp::TimerBase & timer)
+{
+  rcl_clock_t * clock = nullptr;
+  if (rcl_timer_clock(timer.get_timer_handle().get(), &clock) != RCL_RET_OK) {
+    rcl_reset_error();
+    throw std::runtime_error("a timer has no clock");
+  }
+  const bool real = clock->type == RCL_STEADY_TIME && clock->get_now != &get_stepped_steady_time;
+  return real ? clock : nullptr;
+}
+
+/// Gives access to rclcpp::Executor's own way to run one subscription's message or one timer.
+class SteppedExecutor : public rclcpp::executors::SingleThreadedExecutor
+{
+public:
+  using rclcpp::executors::SingleThreadedExecutor::SingleThreadedExecutor;
+  using rclcpp::Executor::execute_subscription;
+  using rclcpp::Executor::execute_timer;
+};
 
 /// Keeps every shared library that is loaded now loaded for as long as it lives.
 ///
@@ -160,17 +199,20 @@ public:
   {
     rclcpp::ExecutorOptions options;
     options.context = context.get();
-    executor_ = std::make_shared<rclcpp::executors::SingleThreadedExecutor>(options);
+    context_ = context.get();
+    executor_ = std::make_shared<SteppedExecutor>(options);
   }
 
   void add_node(const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node)
   {
     executor_->add_node(node, true);
+    nodes_.push_back(node);
   }
 
   void remove_node(const rclcpp::node_interfaces::NodeBaseInterface::SharedPtr & node)
   {
     executor_->remove_node(node, true);
+    nodes_.erase(std::remove(nodes_.begin(), nodes_.end(), node), nodes_.end());
   }
 
   /// rclcpp::Executor::spin_some: the work ready now, once.
@@ -188,10 +230,165 @@ public:
     executor_->spin_all(to_ns(max_duration_s));
   }
 
+  /// Every node's /clock subscription has a publisher.
+  bool clock_connected() const
+  {
+    const auto subscriptions = clock_subscriptions();
+    return std::all_of(subscriptions.begin(), subscriptions.end(), [](const auto & subscription) {
+      return subscription->get_publisher_count() > 0;
+    });
+  }
+
+  /// Handle the /clock just published on every node, and nothing else. False: one did not get it
+  /// in time.
+  bool take_clock(const double timeout_s)
+  {
+    py::gil_scoped_release release;
+    for (const auto & subscription : clock_subscriptions()) {
+      if (!has_message(subscription, to_ns(timeout_s))) {
+        return false;
+      }
+      SteppedExecutor::execute_subscription(subscription);
+    }
+    return true;
+  }
+
+  /// Run what is ready now and whatever it makes ready, in a defined order: the messages waiting,
+  /// then the timers due, until neither is left or max_duration_s has passed. Node by node, each
+  /// node's in the order it made them.
+  ///
+  /// rclcpp::Executor keeps them in maps keyed by address: of two that are ready together, it runs
+  /// either first, and timers before the messages they work on. It gets what is left (services,
+  /// intra-process messages, events).
+  void run_ready(const double max_duration_s)
+  {
+    py::gil_scoped_release release;
+    const auto deadline = std::chrono::steady_clock::now() + to_ns(max_duration_s);
+    bool ran = true;
+    while (ran && std::chrono::steady_clock::now() < deadline) {
+      ran = false;
+      for (const auto & subscription : subscriptions()) {
+        while (has_message(subscription, std::chrono::nanoseconds(0))) {
+          SteppedExecutor::execute_subscription(subscription);
+          ran = true;
+          if (std::chrono::steady_clock::now() > deadline) {
+            return;
+          }
+        }
+      }
+      for (const auto & timer : timers()) {
+        // Each at the moment it comes up: the one before may have canceled it.
+        if (timer->is_canceled() || !timer->is_ready()) {
+          continue;
+        }
+        if (const auto data = timer->call()) {
+          SteppedExecutor::execute_timer(timer, data);
+          ran = true;
+        }
+      }
+    }
+    executor_->spin_all(to_ns(max_duration_s));
+  }
+
+  /// Move the wall timers made since the last call onto the stepped steady time, where each has
+  /// its whole period ahead of it.
+  void step_wall_timers()
+  {
+    // All the timers first: several may share one clock.
+    std::vector<std::pair<rclcpp::TimerBase::SharedPtr, rcl_clock_t *>> real;
+    for (const auto & timer : timers()) {
+      if (rcl_clock_t * clock = real_steady_clock(*timer)) {
+        real.emplace_back(timer, clock);
+      }
+    }
+    for (const auto & [timer, clock] : real) {
+      const bool canceled = timer->is_canceled();
+      clock->get_now = &get_stepped_steady_time;
+      timer->reset();
+      if (canceled) {
+        timer->cancel();
+      }
+    }
+  }
+
+  /// Nanoseconds until the next timer is due (0 or less: one is); a huge number without any.
+  int64_t time_until_next_timer() const
+  {
+    int64_t next = std::numeric_limits<int64_t>::max();
+    for (const auto & timer : timers()) {
+      if (!timer->is_canceled()) {
+        next = std::min<int64_t>(next, timer->time_until_trigger().count());
+      }
+    }
+    return next;
+  }
+
   std::shared_ptr<rclcpp::Executor> get() const { return executor_; }
 
 private:
-  std::shared_ptr<rclcpp::executors::SingleThreadedExecutor> executor_;
+  /// The callback groups this executor spins: not those a node keeps to itself, such as the ones
+  /// of polled subscriptions.
+  template <class Function>
+  void for_each_group(const Function & function) const
+  {
+    for (const auto & node : nodes_) {
+      node->for_each_callback_group([&function](const rclcpp::CallbackGroup::SharedPtr & group) {
+        if (group->automatically_add_to_executor_with_node()) {
+          function(*group);
+        }
+      });
+    }
+  }
+
+  std::vector<rclcpp::TimerBase::SharedPtr> timers() const
+  {
+    std::vector<rclcpp::TimerBase::SharedPtr> found;
+    for_each_group([&found](const rclcpp::CallbackGroup & group) {
+      group.find_timer_ptrs_if([&found](const rclcpp::TimerBase::SharedPtr & timer) {
+        found.push_back(timer);
+        return false;
+      });
+    });
+    return found;
+  }
+
+  std::vector<rclcpp::SubscriptionBase::SharedPtr> subscriptions() const
+  {
+    std::vector<rclcpp::SubscriptionBase::SharedPtr> found;
+    for_each_group([&found](const rclcpp::CallbackGroup & group) {
+      group.find_subscription_ptrs_if(
+        [&found](const rclcpp::SubscriptionBase::SharedPtr & subscription) {
+          found.push_back(subscription);
+          return false;
+        });
+    });
+    return found;
+  }
+
+  std::vector<rclcpp::SubscriptionBase::SharedPtr> clock_subscriptions() const
+  {
+    auto found = subscriptions();
+    found.erase(
+      std::remove_if(
+        found.begin(), found.end(),
+        [](const auto & subscription) {
+          return std::string(subscription->get_topic_name()) != "/clock";
+        }),
+      found.end());
+    return found;
+  }
+
+  bool has_message(
+    const rclcpp::SubscriptionBase::SharedPtr & subscription,
+    const std::chrono::nanoseconds timeout) const
+  {
+    rclcpp::WaitSet wait_set({{subscription}}, {}, {}, {}, {}, {}, context_);
+    return wait_set.wait(timeout).kind() == rclcpp::WaitResultKind::Ready;
+  }
+
+  std::shared_ptr<rclcpp::Context> context_;
+  std::shared_ptr<SteppedExecutor> executor_;
+  std::vector<rclcpp::node_interfaces::NodeBaseInterface::SharedPtr> nodes_;
 };
 
 /// A composable node loaded through rclcpp_components.
@@ -417,6 +614,11 @@ PYBIND11_MODULE(_native, m)
 
   m.doc() = "rclcpp executors and composable nodes, driven from a planning scenario test";
 
+  m.def(
+    "set_stepped_steady_time",
+    [](const int64_t nanoseconds) { colcon_minicarla_test::stepped_steady_time = nanoseconds; },
+    py::arg("nanoseconds"));
+
   // NodeBaseInterface is passed between the classes below, never used from Python.
   const py::class_<
     rclcpp::node_interfaces::NodeBaseInterface,
@@ -431,7 +633,12 @@ PYBIND11_MODULE(_native, m)
     .def(py::init<const Context &>(), py::arg("context"))
     .def("add_node", &Executor::add_node)
     .def("spin_some", &Executor::spin_some, py::arg("max_duration_s"))
-    .def("spin_all", &Executor::spin_all, py::arg("max_duration_s"));
+    .def("spin_all", &Executor::spin_all, py::arg("max_duration_s"))
+    .def("clock_connected", &Executor::clock_connected)
+    .def("take_clock", &Executor::take_clock, py::arg("timeout_s"))
+    .def("run_ready", &Executor::run_ready, py::arg("max_duration_s"))
+    .def("step_wall_timers", &Executor::step_wall_timers)
+    .def("time_until_next_timer", &Executor::time_until_next_timer);
 
   py::class_<ComponentLoader, std::shared_ptr<ComponentLoader>>(m, "ComponentLoader")
     .def(py::init<const Context &, const std::string &>(), py::arg("context"), py::arg("name"))

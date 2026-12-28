@@ -10,7 +10,8 @@ one of Autoware's public evaluation scenarios
 ([autoware_eval_scenarios](https://github.com/autowarefoundation/autoware_eval_scenarios)), and
 the scenario's verdict is the test result.
 
-Nothing runs between ticks and time is simulated, so a run does not depend on the machine's speed.
+Time is simulated, for the planners' timers too (wall timers included), and nothing runs unless the
+test steps it, so a run does not depend on the machine's speed.
 
 ## Add a test to a launch package
 
