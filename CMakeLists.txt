@@ -36,6 +36,21 @@ if(BUILD_TESTING)
   rclcpp_components_register_nodes(io_test_component "colcon_minicarla_test::test::Doubler")
   install(TARGETS io_test_component LIBRARY DESTINATION lib)
 
+  # A node that unloads its own plugin. With GNU_UNIQUE symbols in the plugin, glibc would never
+  # unload it, and there would be nothing to test.
+  add_library(unloading_test_plugin SHARED test/unloading_test_plugin.cpp)
+  target_compile_options(unloading_test_plugin PRIVATE
+    $<$<CXX_COMPILER_ID:GNU>:-fno-gnu-unique>)
+  target_link_libraries(unloading_test_plugin rclcpp::rclcpp ${std_msgs_TARGETS})
+  add_library(unloading_test_component SHARED test/unloading_test_component.cpp)
+  target_link_libraries(unloading_test_component
+    rclcpp::rclcpp rclcpp_components::component ${CMAKE_DL_LIBS})
+  # dlopen() finds the plugin beside it.
+  set_target_properties(unloading_test_component PROPERTIES INSTALL_RPATH "$ORIGIN")
+  rclcpp_components_register_nodes(unloading_test_component
+    "colcon_minicarla_test::test::PluginOwner")
+  install(TARGETS unloading_test_plugin unloading_test_component LIBRARY DESTINATION lib)
+
   foreach(test_name native ground_truth launch_slice run_slot scenario_env scenario_test)
     ament_add_pytest_test(test_${test_name} test/test_${test_name}.py
       TIMEOUT 60
