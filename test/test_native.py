@@ -177,35 +177,47 @@ def test_no_tick_no_work():
         assert output.updated("timer")
 
 
-def test_a_node_that_unloads_its_plugins_is_closed():
-    # Up to Autoware Core 1.9, mission_planner unloads its plugin library in its destructor, before
-    # the base Node lets go of the subscription the plugin made on it. In a process of its own: a regression is a crash.
-    # Twice, as in a batch: the libraries must be loadable again, and the first adapter, which
-    # `planner` still names while the second starts, must have let go of its nodes.
-    script = """
-        from ament_index_python.packages import get_package_share_directory as share
-        from colcon_minicarla_test import ComponentConfig, PlannerAdapter, PlannerConfig
-        from colcon_minicarla_test.launch_slice import resolve_plugin
+def run_apart(script: str) -> None:
+    """Run it in a process of its own: what it checks for is a crash."""
+    run = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)], capture_output=True, text=True, timeout=30
+    )
+    assert run.returncode == 0, f"exit {run.returncode}: {run.stderr[-2000:]}"
+    assert run.stdout.endswith("closed\n")
 
-        mission_planner = ComponentConfig(
-            package="autoware_mission_planner",
-            plugin=resolve_plugin("autoware_mission_planner", "mission_planner"),
-            name="mission_planner",
-            executor="mission_planner",
-            parameter_files=[
-                share("autoware_mission_planner") + "/config/mission_planner.param.yaml",
-                share("autoware_test_utils") + "/config/test_vehicle_info.param.yaml",
-            ],
-            use_intra_process_comms=False,
+
+def test_a_node_that_unloads_its_plugin_is_closed():
+    # The node unloads its plugin's library in its destructor, before the base Node lets go of the
+    # subscription the plugin made on it.
+    run_apart(
+        """
+        from colcon_minicarla_test import ComponentConfig, PlannerAdapter, PlannerConfig
+
+        node = ComponentConfig(
+            "colcon_minicarla_test", "colcon_minicarla_test::test::PluginOwner", "owner", "owner"
         )
-        config = PlannerConfig(components=[mission_planner], execution_order=["mission_planner"])
-        for _ in range(2):
+        adapter = PlannerAdapter(PlannerConfig(components=[node], execution_order=["owner"]))
+        adapter.start()
+        adapter.tick(adapter.make_input(1.0))
+        adapter.close()
+        print("closed")
+        """
+    )
+
+
+def test_a_closed_adapter_may_outlive_the_next_ones_start():
+    # `planner` still names the closed adapter while the next one starts, and lets go of it then.
+    run_apart(
+        """
+        from colcon_minicarla_test import ComponentConfig, PlannerAdapter, PlannerConfig
+
+        node = ComponentConfig(
+            "colcon_minicarla_test", "colcon_minicarla_test::test::Doubler", "doubler", "doubler"
+        )
+        config = PlannerConfig(components=[node], execution_order=["doubler"])
+        for _ in range(3):
             with PlannerAdapter(config) as planner:
                 planner.tick(planner.make_input(1.0))
         print("closed")
-    """
-    run = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(script)], capture_output=True, text=True, timeout=50
+        """
     )
-    assert run.returncode == 0, f"exit {run.returncode}: {run.stderr[-2000:]}"
-    assert "closed" in run.stdout
