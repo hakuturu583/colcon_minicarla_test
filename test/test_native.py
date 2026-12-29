@@ -182,7 +182,9 @@ def test_no_tick_no_work():
 INPUT, ROS_100_HZ, ROS_30_HZ, WALL_20_HZ, WALL_ONCE, MADE_LATER, SHARED_CLOCK = range(7)
 
 
-def run_timers(ticks: int, pause_s: float = 0.0, start: float = 100.0) -> list[tuple]:
+def run_timers(
+    ticks: int, pause_s: float = 0.0, start: float = 100.0, spin_max_duration_s: float = 1.0
+) -> list[tuple]:
     """Tick the timer component at 20 Hz; return its callbacks after the first tick.
 
     Each is (which, sim time since the first tick, the last input's value: the tick's number).
@@ -200,6 +202,7 @@ def run_timers(ticks: int, pause_s: float = 0.0, start: float = 100.0) -> list[t
         execution_order=["timers"],
         extra_inputs={"value": TopicSpec("/test/value", Float64)},
         extra_outputs={"log": TopicSpec("/test/log", Float64MultiArray)},
+        spin_max_duration_s=spin_max_duration_s,
     )
     with PlannerAdapter(config) as planner:
         for i in range(ticks + 1):
@@ -238,6 +241,14 @@ def test_wall_timers_run_on_the_sim_time():
     assert times(calls, WALL_ONCE) == pytest.approx([0.12])
     assert times(calls, MADE_LATER) == pytest.approx([0.32, 0.52, 0.72, 0.92])
     assert times(calls, SHARED_CLOCK) == pytest.approx([0.5, 0.5, 1.0, 1.0])
+
+
+def test_a_spin_that_takes_too_long_is_reported(caplog):
+    # The callback of WALL_ONCE takes 0.25 s.
+    run_timers(ticks=4)
+    assert "took longer than" not in caplog.text
+    run_timers(ticks=4, spin_max_duration_s=0.1)
+    assert "'timers' took longer than 0.1 s" in caplog.text
 
 
 def test_the_machines_speed_does_not_matter():

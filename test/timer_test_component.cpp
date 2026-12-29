@@ -24,6 +24,7 @@
 #include <array>
 #include <chrono>
 #include <memory>
+#include <thread>
 
 namespace colcon_minicarla_test::test
 {
@@ -47,6 +48,8 @@ public:
       wall_once_->cancel();
       log(Kind::WALL_ONCE);
       made_later_ = create_wall_timer(200ms, [this]() { log(Kind::MADE_LATER); });
+      // Longer than its period: on the machine's time it would be due when this returns.
+      std::this_thread::sleep_for(250ms);
     });
     // Two timers on one steady clock.
     const auto steady_clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);

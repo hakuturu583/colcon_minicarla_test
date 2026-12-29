@@ -176,7 +176,8 @@ class PlannerConfig:
     #: in a tick, a planner that subscribes to it and to its trigger would take the two in
     #: whichever order its executor holds them, and plan in that tick or not.
     startup_inputs: Mapping[str, Any] = field(default_factory=dict)
-    #: The longest one executor may spin per tick (wall clock; a callback is never cut short).
+    #: The longest one executor may run each time it is stepped: at a tick, and at every timer
+    #: deadline between two (wall clock; a callback is never cut short).
     spin_max_duration_s: float = 1.0
     #: The longest the inputs of a tick may take to reach the planners' readers (wall clock).
     delivery_timeout_s: float = 1.0
@@ -414,9 +415,13 @@ class PlannerAdapter:
         for name in self.config.execution_order:
             executor = self._executors[name]
             start = time.perf_counter()
-            executor.run_ready(self.config.spin_max_duration_s)
-            # Those the callbacks made.
-            executor.step_wall_timers()
+            if not executor.run_ready(self.config.spin_max_duration_s):
+                _LOG.warning(
+                    "executor %r took longer than %s s (spin_max_duration_s): what it has left "
+                    "runs late, and the run depends on the machine's speed",
+                    name,
+                    self.config.spin_max_duration_s,
+                )
             spent = time.perf_counter() - start
             self.last_spin_s[name] = self.last_spin_s.get(name, 0.0) + spent
 

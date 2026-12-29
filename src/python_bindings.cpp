@@ -260,22 +260,28 @@ public:
   /// rclcpp::Executor keeps them in maps keyed by address: of two that are ready together, it runs
   /// either first, and timers before the messages they work on. It gets what is left (services,
   /// intra-process messages, events).
-  void run_ready(const double max_duration_s)
+  ///
+  /// False: the time ran out first (a running callback is never interrupted).
+  bool run_ready(const double max_duration_s)
   {
     py::gil_scoped_release release;
     const auto deadline = std::chrono::steady_clock::now() + to_ns(max_duration_s);
+    const auto time_left = [&deadline]() { return deadline - std::chrono::steady_clock::now(); };
     bool ran = true;
-    while (ran && std::chrono::steady_clock::now() < deadline) {
+    while (ran) {
       ran = false;
       for (const auto & subscription : subscriptions()) {
         while (has_message(subscription, std::chrono::nanoseconds(0))) {
           SteppedExecutor::execute_subscription(subscription);
           ran = true;
-          if (std::chrono::steady_clock::now() > deadline) {
-            return;
+          if (time_left().count() <= 0) {
+            step_wall_timers();
+            return false;
           }
         }
       }
+      // Those the callbacks made, before the machine's time can make one of them due.
+      step_wall_timers();
       for (const auto & timer : timers()) {
         // Each at the moment it comes up: the one before may have canceled it.
         if (timer->is_canceled() || !timer->is_ready()) {
@@ -284,10 +290,20 @@ public:
         if (const auto data = timer->call()) {
           SteppedExecutor::execute_timer(timer, data);
           ran = true;
+          if (time_left().count() <= 0) {
+            step_wall_timers();
+            return false;
+          }
         }
       }
     }
-    executor_->spin_all(to_ns(max_duration_s));
+    const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(time_left());
+    if (left.count() <= 0) {  // spin_all takes 0 for no limit
+      return false;
+    }
+    executor_->spin_all(left);
+    step_wall_timers();
+    return true;
   }
 
   /// Move the wall timers made since the last call onto the stepped steady time, where each has
