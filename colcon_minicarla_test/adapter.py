@@ -176,9 +176,6 @@ class PlannerConfig:
     #: in a tick, a planner that subscribes to it and to its trigger would take the two in
     #: whichever order its executor holds them, and plan in that tick or not.
     startup_inputs: Mapping[str, Any] = field(default_factory=dict)
-    #: The longest one executor may run each time it is stepped: at a tick, and at every timer
-    #: deadline between two (wall clock; a callback is never cut short).
-    spin_max_duration_s: float = 1.0
     #: The longest the inputs of a tick may take to reach the planners' readers (wall clock).
     delivery_timeout_s: float = 1.0
     #: The longest setup may wait for every input and output topic to connect (wall clock).
@@ -382,7 +379,7 @@ class PlannerAdapter:
                 _LOG.warning("input on %s was not acknowledged within the timeout", topic)
 
         self._run_planners()
-        self._io_executor.spin_all(self.config.spin_max_duration_s)
+        self._io_executor.spin_all(0.0)  # no time limit
 
     def _run_timers_until(self, target_ns: int) -> None:
         """Stop at every moment before ``target_ns`` at which a timer is due, and run it there.
@@ -391,8 +388,7 @@ class PlannerAdapter:
         """
         while True:
             wait_ns = min(e.time_until_next_timer() for e in self._executors.values())
-            # 0: a timer without a period, always due. Time cannot stop for that one.
-            if wait_ns <= 0 or self._now_ns + wait_ns >= target_ns:
+            if self._now_ns + wait_ns >= target_ns:
                 return
             self._set_time(self._now_ns + wait_ns)
             self._run_planners()
@@ -411,17 +407,11 @@ class PlannerAdapter:
         self._now_ns = now_ns
 
     def _run_planners(self) -> None:
-        """Run every executor once, in order, at the time as it stands."""
+        """Run every executor once, in order, at the time as it stands, however long it takes."""
         for name in self.config.execution_order:
             executor = self._executors[name]
             start = time.perf_counter()
-            if not executor.run_ready(self.config.spin_max_duration_s):
-                _LOG.warning(
-                    "executor %r took longer than %s s (spin_max_duration_s): what it has left "
-                    "runs late, and the run depends on the machine's speed",
-                    name,
-                    self.config.spin_max_duration_s,
-                )
+            executor.run_ready()
             spent = time.perf_counter() - start
             self.last_spin_s[name] = self.last_spin_s.get(name, 0.0) + spent
 

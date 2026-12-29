@@ -223,7 +223,7 @@ public:
   }
 
   /// rclcpp::Executor::spin_all: the work ready now and whatever it makes ready, until none is
-  /// left or max_duration_s has passed (a running callback is never interrupted).
+  /// left or max_duration_s has passed (a running callback is never interrupted; 0: no limit).
   void spin_all(const double max_duration_s)
   {
     py::gil_scoped_release release;
@@ -254,19 +254,20 @@ public:
   }
 
   /// Run what is ready now and whatever it makes ready, in a defined order: the messages waiting,
-  /// then the timers due, until neither is left or max_duration_s has passed. Node by node, each
-  /// node's in the order it made them.
+  /// then the timers due, until neither is left. Node by node, each node's in the order it made
+  /// them.
+  ///
+  /// However long that takes: the stepped time stands still meanwhile, and to stop early would
+  /// make the run depend on the machine's speed. Each timer runs once, so that one without a
+  /// period, which is always due, does not go on forever.
   ///
   /// rclcpp::Executor keeps them in maps keyed by address: of two that are ready together, it runs
   /// either first, and timers before the messages they work on. It gets what is left (services,
   /// intra-process messages, events).
-  ///
-  /// False: the time ran out first (a running callback is never interrupted).
-  bool run_ready(const double max_duration_s)
+  void run_ready()
   {
     py::gil_scoped_release release;
-    const auto deadline = std::chrono::steady_clock::now() + to_ns(max_duration_s);
-    const auto time_left = [&deadline]() { return deadline - std::chrono::steady_clock::now(); };
+    std::vector<rclcpp::TimerBase::SharedPtr> done;
     bool ran = true;
     while (ran) {
       ran = false;
@@ -274,36 +275,37 @@ public:
         while (has_message(subscription, std::chrono::nanoseconds(0))) {
           SteppedExecutor::execute_subscription(subscription);
           ran = true;
-          if (time_left().count() <= 0) {
-            step_wall_timers();
-            return false;
-          }
         }
       }
       // Those the callbacks made, before the machine's time can make one of them due.
       step_wall_timers();
       for (const auto & timer : timers()) {
         // Each at the moment it comes up: the one before may have canceled it.
-        if (timer->is_canceled() || !timer->is_ready()) {
+        if (
+          timer->is_canceled() || !timer->is_ready() ||
+          std::find(done.begin(), done.end(), timer) != done.end()) {
           continue;
         }
         if (const auto data = timer->call()) {
           SteppedExecutor::execute_timer(timer, data);
+          done.push_back(timer);
           ran = true;
-          if (time_left().count() <= 0) {
-            step_wall_timers();
-            return false;
-          }
         }
       }
     }
-    const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(time_left());
-    if (left.count() <= 0) {  // spin_all takes 0 for no limit
-      return false;
+    // Those without a period are due still, and spin_all would never return.
+    std::vector<rclcpp::TimerBase::SharedPtr> held;
+    for (const auto & timer : done) {
+      if (!timer->is_canceled() && timer->is_ready()) {
+        timer->cancel();
+        held.push_back(timer);
+      }
     }
-    executor_->spin_all(left);
+    executor_->spin_all(std::chrono::nanoseconds(0));  // no time limit
+    for (const auto & timer : held) {
+      timer->reset();
+    }
     step_wall_timers();
-    return time_left().count() > 0;
   }
 
   /// Move the wall timers made since the last call onto the stepped steady time, where each has
@@ -327,12 +329,13 @@ public:
     }
   }
 
-  /// Nanoseconds until the next timer is due (0 or less: one is); a huge number without any.
+  /// Nanoseconds until the next timer is due; a huge number without any. Not one that is due now:
+  /// after run_ready, that is one without a period, which runs whenever time stops.
   int64_t time_until_next_timer() const
   {
     int64_t next = std::numeric_limits<int64_t>::max();
     for (const auto & timer : timers()) {
-      if (!timer->is_canceled()) {
+      if (!timer->is_canceled() && !timer->is_ready()) {
         next = std::min<int64_t>(next, timer->time_until_trigger().count());
       }
     }
@@ -652,7 +655,7 @@ PYBIND11_MODULE(_native, m)
     .def("spin_all", &Executor::spin_all, py::arg("max_duration_s"))
     .def("clock_connected", &Executor::clock_connected)
     .def("take_clock", &Executor::take_clock, py::arg("timeout_s"))
-    .def("run_ready", &Executor::run_ready, py::arg("max_duration_s"))
+    .def("run_ready", &Executor::run_ready)
     .def("step_wall_timers", &Executor::step_wall_timers)
     .def("time_until_next_timer", &Executor::time_until_next_timer);
 
