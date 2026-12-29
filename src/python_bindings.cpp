@@ -303,7 +303,7 @@ public:
     }
     executor_->spin_all(left);
     step_wall_timers();
-    return true;
+    return time_left().count() > 0;
   }
 
   /// Move the wall timers made since the last call onto the stepped steady time, where each has
