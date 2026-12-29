@@ -24,6 +24,7 @@
 #include <array>
 #include <chrono>
 #include <memory>
+#include <thread>
 
 namespace colcon_minicarla_test::test
 {
@@ -31,7 +32,16 @@ class Timers : public rclcpp::Node
 {
 public:
   // Which callback ran (test_native.py has the same numbers).
-  enum Kind { INPUT = 0, ROS_100_HZ, ROS_30_HZ, WALL_20_HZ, WALL_ONCE, MADE_LATER, SHARED_CLOCK };
+  enum Kind {
+    INPUT = 0,
+    ROS_100_HZ,
+    ROS_30_HZ,
+    WALL_20_HZ,
+    WALL_ONCE,
+    MADE_LATER,
+    SHARED_CLOCK,
+    NO_PERIOD,
+  };
 
   explicit Timers(const rclcpp::NodeOptions & options) : Node("timers", options)
   {
@@ -43,16 +53,23 @@ public:
     ros_30_hz_ =
       rclcpp::create_timer(this, get_clock(), 33333333ns, [this]() { log(Kind::ROS_30_HZ); });
     wall_20_hz_ = create_wall_timer(50ms, [this]() { log(Kind::WALL_20_HZ); });
-    wall_once_ = create_wall_timer(120ms, [this]() {
+    // By default longer than the period of the timer made there: on the machine's time that one
+    // would be due when the callback returns.
+    const std::chrono::duration<double> slow{declare_parameter<double>("slow_s", 0.25)};
+    wall_once_ = create_wall_timer(120ms, [this, slow]() {
       wall_once_->cancel();
       log(Kind::WALL_ONCE);
       made_later_ = create_wall_timer(200ms, [this]() { log(Kind::MADE_LATER); });
+      std::this_thread::sleep_for(slow);
     });
     // Two timers on one steady clock.
     const auto steady_clock = std::make_shared<rclcpp::Clock>(RCL_STEADY_TIME);
     for (auto & timer : shared_clock_) {
       timer =
-        rclcpp::create_timer(this, steady_clock, 500ms, [this]() { log(Kind::SHARED_CLOCK); });
+        rclcpp::create_timer(this, steady_clock, 120ms, [this]() { log(Kind::SHARED_CLOCK); });
+    }
+    if (declare_parameter<bool>("no_period", false)) {
+      no_period_ = create_wall_timer(0ms, [this]() { log(Kind::NO_PERIOD); });
     }
     // In a callback group of its own, which an executor may run ahead of the /clock subscription.
     group_ = create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -84,6 +101,7 @@ private:
   rclcpp::TimerBase::SharedPtr wall_20_hz_;
   rclcpp::TimerBase::SharedPtr wall_once_;
   rclcpp::TimerBase::SharedPtr made_later_;
+  rclcpp::TimerBase::SharedPtr no_period_;
   std::array<rclcpp::TimerBase::SharedPtr, 2> shared_clock_;
 };
 }  // namespace colcon_minicarla_test::test

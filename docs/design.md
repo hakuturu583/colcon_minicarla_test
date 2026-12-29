@@ -357,7 +357,9 @@ JerkFiltered smoother): 10.6 s of simulated time in 22.6 s of wall time (211 tic
   timer uses.
 - Two intra-process subscriptions of one executor that are ready together run in an order rclcpp does
   not define. A `<node>` of a launch file is loaded without intra-process comms.
-- A timer without a period (0) is always due: while a planner has one, timers run at the ticks only.
+- A step has no time limit: the stepped time stands still while callbacks run. A callback that keeps
+  making work for itself never lets a tick end; the test's `TIMEOUT` ends that.
+- A timer without a period (0) is always due. It runs once whenever time stops.
 - Replacing `rcl_clock_t::get_now` is not a documented extension point of rcl:
   `test_wall_timers_run_on_the_sim_time` tells when a ROS release changes it.
 - One `PlannerAdapter` per process at a time (the default rclcpp context, finding 2).

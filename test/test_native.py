@@ -24,6 +24,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from typing import Any
 
 from colcon_minicarla_test import ComponentConfig
 from colcon_minicarla_test import PlannerAdapter
@@ -179,10 +180,12 @@ def test_no_tick_no_work():
 
 
 #: The callbacks of test/timer_test_component.cpp.
-INPUT, ROS_100_HZ, ROS_30_HZ, WALL_20_HZ, WALL_ONCE, MADE_LATER, SHARED_CLOCK = range(7)
+INPUT, ROS_100_HZ, ROS_30_HZ, WALL_20_HZ, WALL_ONCE, MADE_LATER, SHARED_CLOCK, NO_PERIOD = range(8)
 
 
-def run_timers(ticks: int, pause_s: float = 0.0, start: float = 100.0) -> list[tuple]:
+def run_timers(
+    ticks: int, pause_s: float = 0.0, start: float = 100.0, **parameters: Any
+) -> list[tuple]:
     """Tick the timer component at 20 Hz; return its callbacks after the first tick.
 
     Each is (which, sim time since the first tick, the last input's value: the tick's number).
@@ -194,6 +197,7 @@ def run_timers(ticks: int, pause_s: float = 0.0, start: float = 100.0) -> list[t
                 "colcon_minicarla_test::test::Timers",
                 "timers",
                 "timers",
+                parameters=parameters,
                 remappings={"~/input/value": "/test/value", "~/output/log": "/test/log"},
             )
         ],
@@ -237,7 +241,24 @@ def test_wall_timers_run_on_the_sim_time():
     assert times(calls, WALL_20_HZ) == pytest.approx([0.05 * i for i in range(1, 21)])
     assert times(calls, WALL_ONCE) == pytest.approx([0.12])
     assert times(calls, MADE_LATER) == pytest.approx([0.32, 0.52, 0.72, 0.92])
-    assert times(calls, SHARED_CLOCK) == pytest.approx([0.5, 0.5, 1.0, 1.0])
+    assert times(calls, SHARED_CLOCK) == pytest.approx(
+        [0.12 * i for i in range(1, 9) for _ in range(2)]
+    )
+
+
+def test_a_slow_callback_puts_nothing_off():
+    # WALL_ONCE takes long; SHARED_CLOCK is due at the same time, after it.
+    calls = run_timers(ticks=4, slow_s=1.2)
+    assert times(calls, SHARED_CLOCK) == pytest.approx([0.12, 0.12])
+    assert calls == run_timers(ticks=4)
+
+
+def test_a_timer_without_a_period_runs_once_whenever_time_stops():
+    calls = run_timers(ticks=4, no_period=True)
+    stops = sorted({stamp for _, stamp, _ in calls})
+    assert len(stops) > 20 and times(calls, NO_PERIOD) == stops
+    # The others run as they do without it.
+    assert [call for call in calls if call[0] != NO_PERIOD] == run_timers(ticks=4)
 
 
 def test_the_machines_speed_does_not_matter():
