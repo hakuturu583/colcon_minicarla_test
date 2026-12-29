@@ -23,6 +23,7 @@ import math
 import subprocess
 import sys
 import textwrap
+import time
 
 from colcon_minicarla_test import ComponentConfig
 from colcon_minicarla_test import PlannerAdapter
@@ -175,6 +176,77 @@ def test_no_tick_no_work():
         assert not output.updated("timer")
         output = planner.tick(planner.make_input(1.1))
         assert output.updated("timer")
+
+
+#: The callbacks of test/timer_test_component.cpp.
+INPUT, ROS_100_HZ, ROS_30_HZ, WALL_20_HZ, WALL_ONCE, MADE_LATER, SHARED_CLOCK = range(7)
+
+
+def run_timers(ticks: int, pause_s: float = 0.0, start: float = 100.0) -> list[tuple]:
+    """Tick the timer component at 20 Hz; return its callbacks after the first tick.
+
+    Each is (which, sim time since the first tick, the last input's value: the tick's number).
+    """
+    config = PlannerConfig(
+        components=[
+            ComponentConfig(
+                PACKAGE,
+                "colcon_minicarla_test::test::Timers",
+                "timers",
+                "timers",
+                remappings={"~/input/value": "/test/value", "~/output/log": "/test/log"},
+            )
+        ],
+        execution_order=["timers"],
+        extra_inputs={"value": TopicSpec("/test/value", Float64)},
+        extra_outputs={"log": TopicSpec("/test/log", Float64MultiArray)},
+    )
+    with PlannerAdapter(config) as planner:
+        for i in range(ticks + 1):
+            time.sleep(pause_s)
+            value = Float64(data=float(i))
+            output = planner.tick(planner.make_input(start + 0.05 * i, value=value))
+    data = output.extra["log"].data
+    calls = [
+        (int(kind), round(stamp - start, 6), value)
+        for kind, stamp, value in zip(data[0::3], data[1::3], data[2::3])
+    ]
+    return [call for call in calls if call[1] > 0]
+
+
+def times(calls: list[tuple], kind: int) -> list[float]:
+    return [stamp for which, stamp, _ in calls if which == kind]
+
+
+def test_timers_run_at_their_own_times_between_ticks():
+    calls = run_timers(ticks=20)
+    assert times(calls, ROS_100_HZ) == pytest.approx([0.01 * i for i in range(1, 101)])
+    # Its grid starts at sim time 0, not at the first tick.
+    ros_30_hz = times(calls, ROS_30_HZ)
+    assert len(ros_30_hz) == 30
+    assert [b - a for a, b in zip(ros_30_hz, ros_30_hz[1:])] == pytest.approx(
+        [1 / 30] * 29, abs=2e-6
+    )
+    # In order, and on the inputs there were by then: at a tick's time, that tick's.
+    assert [stamp for _, stamp, _ in calls] == sorted(stamp for _, stamp, _ in calls)
+    assert all(value == math.floor(stamp / 0.05 + 1e-5) for _, stamp, value in calls)
+
+
+def test_wall_timers_run_on_the_sim_time():
+    calls = run_timers(ticks=20)
+    assert times(calls, WALL_20_HZ) == pytest.approx([0.05 * i for i in range(1, 21)])
+    assert times(calls, WALL_ONCE) == pytest.approx([0.12])
+    assert times(calls, MADE_LATER) == pytest.approx([0.32, 0.52, 0.72, 0.92])
+    assert times(calls, SHARED_CLOCK) == pytest.approx([0.5, 0.5, 1.0, 1.0])
+
+
+def test_the_machines_speed_does_not_matter():
+    assert run_timers(ticks=10) == run_timers(ticks=10, pause_s=0.03)
+
+
+def test_an_input_is_handled_at_the_ticks_time():
+    calls = run_timers(ticks=20)
+    assert times(calls, INPUT) == pytest.approx([0.05 * i for i in range(1, 21)])
 
 
 def run_apart(script: str) -> None:

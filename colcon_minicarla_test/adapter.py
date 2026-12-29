@@ -14,16 +14,21 @@
 
 """PlannerAdapter: load Autoware composable nodes into this process and tick them.
 
-The scenario test owns time. Each ``tick``:
+The scenario test owns time, for the timers too. Each ``tick``:
 
 1. forgets which outputs were updated,
-2. publishes ``/clock`` at the input's stamp (every planner runs with ``use_sim_time``),
-3. publishes the inputs that are not ``None``,
-4. waits (wall-clock bounded) until every matched reliable reader has them,
-5. spins each SingleThreadedExecutor once with ``spin_all``, in ``execution_order``,
+2. stops at every moment since the last tick at which a planner's timer is due, and there
+   publishes ``/clock`` and runs the planners,
+3. publishes ``/clock`` at the input's stamp (every planner runs with ``use_sim_time``), which
+   every planner handles before anything else,
+4. publishes the inputs that are not ``None`` and waits (wall-clock bounded) until every matched
+   reliable reader has them,
+5. runs each SingleThreadedExecutor once, in ``execution_order``: the messages waiting, then
+   the timers due, then whatever those made ready,
 6. spins the test's own I/O executor to receive the outputs,
 7. returns them as a PlanningOutput.
 
+Wall timers (``create_wall_timer``) are moved onto the same time, so they run in lockstep as well.
 Nothing spins between ticks. See docs/design.md for why each step is there.
 """
 
@@ -44,6 +49,7 @@ from typing import Optional
 from typing import Sequence
 from typing import Union
 
+from builtin_interfaces.msg import Time
 from rclpy.serialization import deserialize_message
 from rclpy.serialization import serialize_message
 from rosgraph_msgs.msg import Clock
@@ -68,6 +74,8 @@ InputSource = Callable[[TickState], Optional[Any]]
 
 #: Every planner runs on the sim time published here.
 CLOCK = TopicSpec("/clock", Clock, reliable=False)
+
+_NS_PER_S = 10**9
 
 
 class PlannerNotReadyError(RuntimeError):
@@ -215,7 +223,10 @@ class PlannerAdapter:
         self._latest: dict[str, Any] = {}
         self._received_at: dict[str, float] = {}
         self._time: Optional[float] = None
-        #: Wall seconds each executor spent in its last tick, by name.
+        #: The sim time the planners are at, and the one of the first tick (ns).
+        self._now_ns: Optional[int] = None
+        self._first_ns = 0
+        #: Wall seconds each executor spent in the last tick, its timers' steps included, by name.
         self.last_spin_s: dict[str, float] = {}
 
     # -- lifecycle ------------------------------------------------------------------------
@@ -231,6 +242,9 @@ class PlannerAdapter:
         from colcon_minicarla_test import _native as native
 
         cfg = self.config
+        self._native = native
+        # Wall timers stand still until the first tick.
+        native.set_stepped_steady_time(0)
         self._context = native.Context(["colcon_minicarla_test"])
         self._executors = {
             name: native.SingleThreadedExecutor(self._context) for name in cfg.execution_order
@@ -258,6 +272,7 @@ class PlannerAdapter:
                     component.ros_arguments(),
                     component.use_intra_process_comms,
                 )
+                self._executors[component.executor].step_wall_timers()
                 _LOG.info(
                     "loaded %s (%s) on executor %r", name, component.plugin, component.executor
                 )
@@ -301,6 +316,13 @@ class PlannerAdapter:
                     pending.discard(name)
             self._spin_all(0.01)
             time.sleep(0.01)
+        # /clock is best effort: published before a planner's reader is matched, it is lost.
+        while not all(executor.clock_connected() for executor in self._executors.values()):
+            if time.monotonic() > deadline:
+                raise PlannerNotReadyError(
+                    f"/clock did not connect in {self.config.setup_timeout_s} s"
+                )
+            time.sleep(0.01)
         if pending:
             detail = ", ".join(
                 f"{n} ({(self._inputs.get(n) or self._outputs[n]).topic})" for n in sorted(pending)
@@ -327,8 +349,15 @@ class PlannerAdapter:
         if self._time is not None:
             self._collect(self._time)
         self._time = now
+        self.last_spin_s = dict.fromkeys(self.config.execution_order, 0.0)
 
-        self._io.publish(CLOCK.topic, serialize_message(Clock(clock=inputs.stamp)))
+        target_ns = inputs.stamp.sec * _NS_PER_S + inputs.stamp.nanosec
+        if self._now_ns is None:
+            # Sim time starts here: nothing was due on the way.
+            self._first_ns = target_ns
+        else:
+            self._run_timers_until(target_ns)
+        self._set_time(target_ns)
         messages = inputs.messages()
         for name, source in self.config.input_copies.items():
             if source in messages:
@@ -351,11 +380,45 @@ class PlannerAdapter:
             if not self._io.wait_for_all_acked(topic, self.config.delivery_timeout_s):
                 _LOG.warning("input on %s was not acknowledged within the timeout", topic)
 
-        for name in self.config.execution_order:
-            start = time.perf_counter()
-            self._executors[name].spin_all(self.config.spin_max_duration_s)
-            self.last_spin_s[name] = time.perf_counter() - start
+        self._run_planners()
         self._io_executor.spin_all(self.config.spin_max_duration_s)
+
+    def _run_timers_until(self, target_ns: int) -> None:
+        """Stop at every moment before ``target_ns`` at which a timer is due, and run it there.
+
+        It works on what the planners have by then: the inputs of the last tick.
+        """
+        while True:
+            wait_ns = min(e.time_until_next_timer() for e in self._executors.values())
+            # 0: a timer without a period, always due. Time cannot stop for that one.
+            if wait_ns <= 0 or self._now_ns + wait_ns >= target_ns:
+                return
+            self._set_time(self._now_ns + wait_ns)
+            self._run_planners()
+
+    def _set_time(self, now_ns: int) -> None:
+        """Move every planner's clock, before any of them runs."""
+        self._native.set_stepped_steady_time(now_ns - self._first_ns)
+        stamp = Time(sec=now_ns // _NS_PER_S, nanosec=now_ns % _NS_PER_S)
+        self._io.publish(CLOCK.topic, serialize_message(Clock(clock=stamp)))
+        for name, executor in self._executors.items():
+            if not executor.take_clock(self.config.delivery_timeout_s):
+                raise RuntimeError(
+                    f"/clock did not reach the planners on executor {name!r} within "
+                    f"{self.config.delivery_timeout_s} s"
+                )
+        self._now_ns = now_ns
+
+    def _run_planners(self) -> None:
+        """Run every executor once, in order, at the time as it stands."""
+        for name in self.config.execution_order:
+            executor = self._executors[name]
+            start = time.perf_counter()
+            executor.run_ready(self.config.spin_max_duration_s)
+            # Those the callbacks made.
+            executor.step_wall_timers()
+            spent = time.perf_counter() - start
+            self.last_spin_s[name] = self.last_spin_s.get(name, 0.0) + spent
 
     def _spin_all(self, max_duration_s: float) -> None:
         for name in self.config.execution_order:
