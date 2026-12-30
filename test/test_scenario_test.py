@@ -16,7 +16,9 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 
 from colcon_minicarla_test import LaunchSlice
@@ -270,6 +272,42 @@ def test_videos_that_take_too_long_are_given_up(fake_python, tmp_path, capfd):
     assert scenario_test.draw_videos(fake_python(), out, dict(os.environ), timeout_s=0.0) == []
     assert "stopped after" in capfd.readouterr().err
     assert not list(out.iterdir())
+
+
+@pytest.mark.parametrize("stops", [True, False], ids=["stops", "ignores the signal"])
+def test_a_run_that_takes_too_long_ends_with_what_it_started(tmp_path, monkeypatch, stops):
+    """The jobs of a batch are processes of the runner's: they are gone when the test returns."""
+    job = tmp_path / "job"
+    runner = tmp_path / "runner.py"
+    runner.write_text(f"""
+import signal, subprocess, sys, time
+job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+def stop(*_):
+    if {stops}:
+        time.sleep(0.3)  # a job takes a moment to stop its simulator
+        job.kill()
+        job.wait()
+        sys.exit(143)
+signal.signal(signal.SIGTERM, stop)
+open({str(job)!r}, "w").write(str(job.pid))
+while True:
+    time.sleep(0.1)
+""")
+    monkeypatch.setattr(scenario_test, "STOP_TIMEOUT_S", 20.0 if stops else 0.5)
+    with open(tmp_path / "log", "w") as log, pytest.raises(subprocess.TimeoutExpired):
+        scenario_test._run_scenario([sys.executable, str(runner)], dict(os.environ), log, 2.0)
+    pid = int(job.read_text())
+    deadline = time.monotonic() + (0 if stops else 10)  # a killed orphan is reaped by init
+    while _running(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not _running(pid)
+
+
+def _running(pid):
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except (FileNotFoundError, ProcessLookupError):
+        return False
 
 
 def test_the_summary_says_which_case_a_video_shows(tmp_path):

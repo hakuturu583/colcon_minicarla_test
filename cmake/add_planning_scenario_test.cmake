@@ -138,10 +138,10 @@ function(add_planning_scenario_test name)
   endif()
   list(APPEND cmd ${pst_ARGS})
 
-  # The runner stops the scenario at TIMEOUT itself, and pipx at INSTALL_TIMEOUT_S
-  # (scenario_env.py, 600 s), and the videos at VIDEO_TIMEOUT_S (scenario_test.py, 300 s); this
-  # is the backstop.
-  math(EXPR ctest_timeout "${pst_TIMEOUT} + 960")
+  # The runner stops the scenario at TIMEOUT itself, within STOP_TIMEOUT_S (scenario_test.py,
+  # 45 s), and pipx at INSTALL_TIMEOUT_S (scenario_env.py, 600 s), and the videos at
+  # VIDEO_TIMEOUT_S (scenario_test.py, 300 s); this is the backstop.
+  math(EXPR ctest_timeout "${pst_TIMEOUT} + 1005")
   ament_add_test(${name}
     COMMAND ${cmd}
     RESULT_FILE "${result_file}"

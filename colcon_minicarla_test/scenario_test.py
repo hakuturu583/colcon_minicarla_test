@@ -51,6 +51,7 @@ import subprocess
 import sys
 import time
 from typing import Any
+from typing import IO
 from typing import Optional
 from typing import Sequence
 import xml.etree.ElementTree as ET
@@ -85,6 +86,9 @@ JOBS_PORT_BASE = 22000
 JOBS_DOMAIN_BASE = 201
 #: For all the videos of a test: ``add_planning_scenario_test()`` allows for it on top of TIMEOUT.
 VIDEO_TIMEOUT_S = 300.0
+#: What a run that is stopped gets to end what it started: the framework gives a batch's jobs 30 s
+#: of it. ``add_planning_scenario_test()`` allows for it on top of TIMEOUT.
+STOP_TIMEOUT_S = 45.0
 
 
 def is_multirun(overrides: Sequence[str]) -> bool:
@@ -302,6 +306,29 @@ def draw_videos(
     return sorted(output_dir.rglob("*.mp4"))
 
 
+def _run_scenario(command: list[str], env: dict[str, str], log: IO[str], timeout_s: float) -> int:
+    """Run the framework's *command*, its output into *log*, and return its exit status.
+
+    A run that is stopped (it takes longer than *timeout_s*, or this process is interrupted) is
+    sent SIGTERM and waited for, so that its simulators and the jobs of its batch are gone when this
+    raises; only one that does not end within ``STOP_TIMEOUT_S`` is killed.
+    """
+    # A process group of its own: a Ctrl-C is passed on from here, once.
+    with subprocess.Popen(
+        command, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True
+    ) as process:
+        try:
+            return process.wait(timeout_s)
+        except BaseException:
+            process.terminate()
+            try:
+                process.wait(STOP_TIMEOUT_S)
+            except BaseException:
+                os.killpg(process.pid, signal.SIGKILL)
+                raise
+            raise
+
+
 def run_planning_scenario(
     name: str,
     policy: str,
@@ -381,16 +408,9 @@ def run_planning_scenario(
                 command.append(f"{key}={value}")
         start = time.monotonic()
         try:
-            returncode = subprocess.run(
-                command,
-                env=run_env,
-                stdout=log,
-                stderr=subprocess.STDOUT,
-                timeout=timeout_s,
-                check=False,
-            ).returncode
+            returncode = _run_scenario(command, run_env, log, timeout_s)
         except subprocess.TimeoutExpired:
-            log.write(f"\n[scenario_test] killed after {timeout_s} s\n")
+            log.write(f"\n[scenario_test] stopped after {timeout_s} s\n")
             returncode = -1
         wall_time_s = time.monotonic() - start
     run = ScenarioRun(
