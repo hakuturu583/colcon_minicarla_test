@@ -78,9 +78,9 @@ test runs every case, one after the other, and passes when the gate does:
 
 ```cmake
   add_planning_scenario_test(rule_based_cut_in
-    SCENARIO logical_cut_in
+    SCENARIO left_cut_in
     SCENARIO_PACKAGE
-      "logical-cut-in-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@<commit>#subdirectory=logical_cut_in_scenario"
+      "left-cut-in-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@<commit>#subdirectory=left_cut_in_scenario"
     GATE
     TIMEOUT 600  # for all the cases
     ...
