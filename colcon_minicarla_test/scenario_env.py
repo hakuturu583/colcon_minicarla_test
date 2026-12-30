@@ -42,7 +42,7 @@ from .run_slot import lock_directory
 #: The scenario package (a pip requirement) of a test that names none.
 DEFAULT_SCENARIO_PACKAGE = (
     "stop-sign-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios"
-    "@b6bd5fad48326864632be740c5d0a435c73ed33b"
+    "@9d5a0529daaab6586b5686bf7d5626aa9151bde1#subdirectory=stop_sign_scenario"
 )
 #: The framework with its map support; the scenario package pins the release.
 FRAMEWORK = "autoware-carla-scenario[map]"
@@ -100,7 +100,8 @@ def _pip_args(package: str) -> str:
     would run the scenario as it was first installed; a digest of its files goes along, as a
     build setting that means nothing.
     """
-    args = [package]
+    # Without the spaces: with uv, newer pipx (1.22) splits a requirement at them.
+    args = [re.sub(r"^([\w.-]+)\s*@\s*", r"\1@", package)]
     directory = Path(package.partition("file://")[2])
     if "file://" in package and directory.is_dir():
         digest = hashlib.sha256()

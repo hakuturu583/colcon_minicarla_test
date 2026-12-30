@@ -28,6 +28,7 @@ if(BUILD_TESTING)
   find_package(colcon_minicarla_test REQUIRED)
   add_planning_scenario_test(rule_based_stop_sign
     SCENARIO stop_sign
+    GATE  # it is a logical scenario: run and judge all its cases
     MAP town10hd_opt
     LAUNCH_FILE planning.launch.xml
     LAUNCH_ARGS is_simulation:=true
@@ -61,11 +62,12 @@ scenario tests are skipped; `AUTOWARE_PLANNING_SCENARIO_REQUIRED=1` makes them f
 CI).
 
 The scenarios are `autoware_eval_scenarios` at a commit this package pins. To choose the version
-in your own package, or to use another scenario package, name it in the test:
+in your own package, or to use another scenario package, name it in the test. Each scenario
+of `autoware_eval_scenarios` is a package in a folder of its own:
 
 ```cmake
     SCENARIO_PACKAGE
-      "stop-sign-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@<commit>"
+      "stop-sign-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@<commit>#subdirectory=stop_sign_scenario"
 ```
 
 ### Logical scenarios
@@ -75,9 +77,10 @@ states a `gate`: how many of its cases must run, and how many of them must pass.
 test runs every case, one after the other, and passes when the gate does:
 
 ```cmake
-  add_planning_scenario_test(logical_stop_sign
-    SCENARIO logical_stop_sign
-    SCENARIO_PACKAGE "<a package with a logical scenario>"
+  add_planning_scenario_test(rule_based_cut_in
+    SCENARIO logical_cut_in
+    SCENARIO_PACKAGE
+      "logical-cut-in-scenario @ git+https://github.com/autowarefoundation/autoware_eval_scenarios@<commit>#subdirectory=logical_cut_in_scenario"
     GATE
     TIMEOUT 600  # for all the cases
     ...
@@ -87,7 +90,7 @@ test runs every case, one after the other, and passes when the gate does:
 Expanding the cases and judging the gate are both the framework's own (`scenario-gate`). A
 scenario without a gate fails. The test result has one entry per criterion of the gate, and
 `gate.md` in the output directory is its report.
-[test/logical_stop_sign_scenario](test/logical_stop_sign_scenario) is an example.
+The scenarios of `autoware_eval_scenarios` are all logical.
 
 Each test leaves its output in
 `build/<package>/planning_scenario/<test>/`: the scenario's result, a log, and one record per
