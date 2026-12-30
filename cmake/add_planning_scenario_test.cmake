@@ -23,8 +23,10 @@
 # add_planning_scenario_test(<name>
 #   SCENARIO <scenario config, e.g. stop_sign>
 #   [SCENARIO_PACKAGE <requirement>]    pip requirement of the package that has SCENARIO, e.g.
-#                                       "<name> @ git+https://<repository>@<commit>"; default:
-#                                       autoware_eval_scenarios at the commit scenario_env.py pins
+#                                       "<name> @ git+https://<repository>@<commit>", with
+#                                       "#subdirectory=<folder>" if it is in a folder there; default:
+#                                       stop_sign, of autoware_eval_scenarios at the commit
+#                                       scenario_env.py pins
 #   [GATE]                              SCENARIO is a logical scenario: run every case the
 #                                       framework expands it to, and pass when the gate its
 #                                       document states does (scenario-gate); TIMEOUT is for all

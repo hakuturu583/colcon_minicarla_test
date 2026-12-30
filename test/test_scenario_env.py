@@ -62,7 +62,16 @@ def test_tests_in_parallel_share_the_environment(pipx):
     with ThreadPoolExecutor(4) as pool:
         pythons = set(pool.map(lambda _: scenario_env.scenario_python(), range(4)))
     assert len(pythons) == 1 and pythons.pop().exists()
-    assert set(pipx()) == {f"'{scenario_env.DEFAULT_SCENARIO_PACKAGE}'"}
+    assert set(pipx()) == {f"'{scenario_env.DEFAULT_SCENARIO_PACKAGE.replace(' @ ', '@')}'"}
+
+
+def test_a_direct_reference_has_no_spaces_for_pipx_to_split(pipx):
+    scenario_env.scenario_python("some-scenario @ git+https://example.com/a@b#subdirectory=c")
+    scenario_env.scenario_python("some-scenario==1.0")
+    assert pipx() == [
+        "'some-scenario@git+https://example.com/a@b#subdirectory=c'",
+        "some-scenario==1.0",
+    ]
 
 
 def test_each_package_has_its_own(pipx):

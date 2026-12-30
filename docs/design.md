@@ -199,6 +199,7 @@ with PlannerAdapter(config) as planner:
 ```cmake
 add_planning_scenario_test(rule_based_stop_sign
   SCENARIO stop_sign
+  GATE
   MAP town10hd_opt
   LAUNCH_FILE planning.launch.xml
   LAUNCH_ARGS is_simulation:=true
@@ -220,7 +221,7 @@ record (`planning.jsonl`: what updated, spin time per planner, the plan's speeds
 `summary.json`.
 
 A sweep runs as a batch: pass `--multirun` and a pattern as the scenario
-(`SCENARIO stop_sign* ARGS --multirun` runs the four cases of the scenario's own sweep). The batch writes to `batch/` under the output directory, and the test
+(`SCENARIO <name>* ARGS --multirun` runs the cases of the scenario's own sweep). The batch writes to `batch/` under the output directory, and the test
 reads its `batch_results.json`. It passes when there is at least one case and every case
 passes. The JUnit result has one `<testcase>` per case, `<name>[<the case's overrides>]`.
 
@@ -256,6 +257,7 @@ description of the planners:
 ```cmake
 add_planning_scenario_test(core_behavior_stop_sign
   SCENARIO stop_sign
+  GATE
   MAP town10hd_opt
   LAUNCH_PACKAGE autoware_core_planning
   LAUNCH_FILE autoware_core_planning.launch.xml
@@ -313,11 +315,12 @@ repository (autoware_launch) is sliced the same way.
 ### The scenario environment
 
 The test itself makes it when it runs, with `pipx run` on the ROS Python (`scenario_env.py`).
-It holds the scenario package, `autoware_eval_scenarios` at a pinned commit unless the test names
-a `SCENARIO_PACKAGE`, and the framework release that package pins. pipx keeps one environment per
-requirement in its cache and makes it again after 14 days. Two things pipx leaves to its caller: a
-file lock keeps tests that colcon runs in parallel from making one environment twice, and an
-environment that a failed installation left behind, which pipx would run as it is, is made anew.
+It holds the scenario package, the `stop_sign` one of `autoware_eval_scenarios` at a pinned commit
+unless the test names a `SCENARIO_PACKAGE`, and the framework release that package pins. pipx keeps
+one environment per requirement in its cache and makes it again after 14 days. Two things pipx
+leaves to its caller: a file lock keeps tests that colcon runs in parallel from making one
+environment twice, and an environment that a failed installation left behind, which pipx would run
+as it is, is made anew.
 
 The environment is isolated: with `--system-site-packages`, pipx 1.4.3 fails on the
 Autoware image, where one system package has broken metadata. `rclpy`, the message packages, this
