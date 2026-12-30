@@ -33,6 +33,7 @@
 #   [VIDEO]                             draw every run as an MP4, a bird's-eye view, beside its
 #                                       trajectory log; AUTOWARE_PLANNING_SCENARIO_VIDEO=1 in the
 #                                       environment of colcon test does so for every test
+#   [VIDEO_ON_FAILURE]                  the same, only when the test fails
 #   [MAP <map config, e.g. town10hd_opt>]
 #   LAUNCH_FILE <file>                  in the package's launch directory
 #   [LAUNCH_PACKAGE <package>]          default: this package
@@ -62,7 +63,7 @@ function(add_planning_scenario_test name)
   # Options passed on to colcon_minicarla_test.scenario_test, and their flags there.
   set(slice_single LAUNCH_PACKAGE OUTPUT_TOPIC MAP_SOURCE)
   set(slice_multi LAUNCH_ARGS GLOBAL_PARAM_FILES INCLUDE_NODES EXCLUDE_NODES REMAPS PARAMS)
-  cmake_parse_arguments(PARSE_ARGV 1 pst "GATE;VIDEO"
+  cmake_parse_arguments(PARSE_ARGV 1 pst "GATE;VIDEO;VIDEO_ON_FAILURE"
     "SCENARIO;SCENARIO_PACKAGE;MAP;TIMEOUT;LAUNCH_FILE;POLICY;${slice_single}"
     "PYTHONPATH;ARGS;ENV;${slice_multi}")
   if(pst_UNPARSED_ARGUMENTS)
@@ -118,6 +119,9 @@ function(add_planning_scenario_test name)
   endif()
   if(pst_VIDEO)
     list(APPEND cmd --video)
+  endif()
+  if(pst_VIDEO_ON_FAILURE)
+    list(APPEND cmd --video-on-failure)
   endif()
   foreach(item IN LISTS pst_ENV)
     list(APPEND cmd --env "${item}")

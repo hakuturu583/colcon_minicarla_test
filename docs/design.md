@@ -239,10 +239,13 @@ draws each run's own log (`*.trajectory.jsonl`) as an MP4 once the run is over, 
 judges a batch: in the scenario environment, so this package knows neither the log's format nor
 how to draw it. It costs the closed loop nothing, and a run that was killed still has a video up to
 there. When it fails (no `ffmpeg`, a framework release without `scenario-video`) or takes longer
-than 300 s in all, the verdict stands and the test's output says so.
+than 300 s in all, the verdict stands and the test's output says so. `VIDEO_ON_FAILURE`
+(`--video-on-failure`) does so only for a test that failed: this package's CI keeps the output of
+no other.
 
-Tests may run side by side (colcon tests packages in parallel): each run takes a slot of its
-own, a range of ports for its mini-carla and a ROS domain (`run_slot.py`).
+Tests may run side by side (colcon tests packages in parallel, and `ctest -j` a package's tests):
+each run takes a slot of its own, a range of ports for its mini-carla and a ROS domain
+(`run_slot.py`).
 
 It is skipped when the scenario environment is not installed;
 `AUTOWARE_PLANNING_SCENARIO_REQUIRED=1` makes that a failure (for CI).

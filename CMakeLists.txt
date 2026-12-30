@@ -60,6 +60,9 @@ if(BUILD_TESTING)
       TIMEOUT 60
       APPEND_ENV PYTHONPATH=${CMAKE_INSTALL_PREFIX}/${PYTHON_INSTALL_DIR}
     )
+    # Not beside another test (ctest -j): some share a ROS domain, and test_run_slot expects a
+    # slot it returned to be free again.
+    set_tests_properties(test_${test_name} PROPERTIES RUN_SERIAL TRUE)
   endforeach()
 
   # Closed loop: slices of Autoware Core's planning launch file through the stop-sign
@@ -74,7 +77,7 @@ if(BUILD_TESTING)
     LAUNCH_ARGS is_simulation:=true "vehicle_param_file:=${vehicle_info}"
     GLOBAL_PARAM_FILES "${vehicle_info}"
     TIMEOUT 300
-    VIDEO
+    VIDEO_ON_FAILURE
   )
   # The scenario is a logical one: each test runs every case of it, judged by its gate.
   # Everything but the mission planner: the scenario gives the route.

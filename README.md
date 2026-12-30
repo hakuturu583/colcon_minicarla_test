@@ -96,6 +96,23 @@ Each test leaves its output in
 `build/<package>/planning_scenario/<test>/`: the scenario's result, a log, and one record per
 tick of the planners.
 
+### Tests in parallel
+
+The scenario tests of a package run one after the other unless ctest is told to run several at a
+time:
+
+```bash
+colcon test --packages-select <your package> --ctest-args -j 2
+```
+
+or, for every package, `CTEST_PARALLEL_LEVEL=2` in the environment of `colcon test`. Each test
+has a simulator, ports and a ROS domain of its own. A test's own cases (`GATE`) still run one after
+the other. More at a time than the machine has cores for makes each slower, and `TIMEOUT` is in
+wall time. `colcon test` also tests packages in parallel (`--parallel-workers`), so the two multiply.
+
+This package's own CI runs 2 at a time: set the repository variable `SCENARIO_TEST_JOBS`, or the
+`jobs` input when starting the workflow by hand, to change it.
+
 ### Videos
 
 With `VIDEO` in `add_planning_scenario_test()` the test also draws its run as an MP4: the map, the
@@ -105,6 +122,9 @@ at the end. To get the videos of every test without touching its CMake:
 ```bash
 AUTOWARE_PLANNING_SCENARIO_VIDEO=1 colcon test --packages-select <your package>
 ```
+
+Drawing takes time: about 35 s for a test of 8 cases on a CI runner. `VIDEO_ON_FAILURE` instead of
+`VIDEO` draws them only when the test fails.
 
 The scenario framework draws them, with its
 [`scenario-video`](https://github.com/autowarefoundation/autoware_carla_scenario), so the scenario
