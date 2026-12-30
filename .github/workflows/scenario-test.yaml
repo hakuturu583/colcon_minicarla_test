@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       jobs:
-        description: How many tests run at a time (default - the variable SCENARIO_TEST_JOBS, or 2)
+        description: How many cases of a scenario run at a time (default - the variable SCENARIO_TEST_JOBS, or the JOBS in CMakeLists.txt)
         required: false
         type: string
 
@@ -24,8 +24,8 @@ jobs:
         shell: bash
     env:
       AUTOWARE_PLANNING_SCENARIO_REQUIRED: "1"
-      # ctest's own setting for how many tests run at a time.
-      CTEST_PARALLEL_LEVEL: ${{ inputs.jobs || vars.SCENARIO_TEST_JOBS || '2' }}
+      # Empty: the JOBS of each test.
+      AUTOWARE_PLANNING_SCENARIO_JOBS: ${{ inputs.jobs || vars.SCENARIO_TEST_JOBS }}
     steps:
       - uses: actions/checkout@v7
         with:

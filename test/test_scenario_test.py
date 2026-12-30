@@ -190,6 +190,38 @@ def test_a_batch_that_did_not_finish_fails_whatever_the_gate_says(tmp_path, retu
     assert _junit(run, tmp_path)[1] == [("stop_sign", True)]
 
 
+@pytest.mark.parametrize("jobs, env, launched", [(1, None, None), (4, None, 4), (4, "2", 2)])
+def test_a_batch_asks_the_framework_for_its_jobs(
+    fake_python, tmp_path, monkeypatch, jobs, env, launched
+):
+    monkeypatch.setenv(scenario_test.JOBS_ENV, env or "")
+    run = scenario_test.run_planning_scenario(
+        "stop_sign",
+        "pkg:factory",
+        ["--multirun", "scenario=stop_sign"],
+        tmp_path / "out",
+        python=fake_python(_case(True, 29)),
+        jobs=jobs,
+    )
+    given = dict(part.split("=", 1) for part in run.command if "=" in part)
+    assert ("server.port" in given) == (launched is None)
+    assert given.get("launcher") == (None if launched is None else "local")
+    assert given.get("launcher.jobs") == (None if launched is None else str(launched))
+
+
+def test_a_single_run_has_no_jobs(fake_python, tmp_path, monkeypatch):
+    monkeypatch.setenv(scenario_test.JOBS_ENV, "4")
+    run = _run(fake_python(_case(True, 29)), tmp_path)
+    assert not any(part.startswith("launcher") for part in run.command)
+
+
+@pytest.mark.parametrize("jobs", ["0", "-1", "many"])
+def test_jobs_are_at_least_one(jobs, capsys):
+    with pytest.raises(SystemExit):
+        scenario_test.make_parser().parse_args(["--name=x", f"--jobs={jobs}"])
+    assert "--jobs" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("asked", ["argument", "environment", None])
 def test_the_videos_are_drawn_when_asked_for(fake_python, tmp_path, monkeypatch, asked):
     video = tmp_path / "out" / "Scenario.mp4"

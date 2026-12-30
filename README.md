@@ -74,7 +74,7 @@ of `autoware_eval_scenarios` is a package in a folder of its own:
 
 A logical scenario describes a kind of road and a grid of parameters instead of one place, and
 states a `gate`: how many of its cases must run, and how many of them must pass. With `GATE` the
-test runs every case, one after the other, and passes when the gate does:
+test runs every case and passes when the gate does:
 
 ```cmake
   add_planning_scenario_test(rule_based_cut_in
@@ -96,22 +96,25 @@ Each test leaves its output in
 `build/<package>/planning_scenario/<test>/`: the scenario's result, a log, and one record per
 tick of the planners.
 
-### Tests in parallel
+### In parallel
 
-The scenario tests of a package run one after the other unless ctest is told to run several at a
-time:
+`JOBS <n>` beside `GATE` runs that many cases of the scenario at a time. For every test, over what
+its CMake says:
 
 ```bash
-colcon test --packages-select <your package> --ctest-args -j 2
+AUTOWARE_PLANNING_SCENARIO_JOBS=8 colcon test --packages-select <your package>
 ```
 
-or, for every package, `CTEST_PARALLEL_LEVEL=2` in the environment of `colcon test`. Each test
-has a simulator, ports and a ROS domain of its own. A test's own cases (`GATE`) still run one after
-the other. More at a time than the machine has cores for makes each slower, and `TIMEOUT` is in
-wall time. `colcon test` also tests packages in parallel (`--parallel-workers`), so the two multiply.
+It is the framework's `launcher=local launcher.jobs=<n>` (autoware-carla-scenario 37.4.0 or
+later, which the scenario package pins): the cases are spread evenly over n processes, each with a
+simulator, planners, ports and a ROS domain of its own, and the gate judges them all together. More
+jobs than the machine has cores for make each slower.
 
-This package's own CI runs 2 at a time: set the repository variable `SCENARIO_TEST_JOBS`, or the
-`jobs` input when starting the workflow by hand, to change it.
+A package's tests also run side by side with `colcon test --ctest-args -j <n>`; a test counts there
+as its `JOBS`.
+
+This package's own CI uses the `JOBS` in `CMakeLists.txt`. The repository variable
+`SCENARIO_TEST_JOBS`, or the `jobs` input when starting the workflow by hand, goes over it.
 
 ### Videos
 

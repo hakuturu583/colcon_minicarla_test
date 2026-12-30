@@ -77,6 +77,7 @@ if(BUILD_TESTING)
     LAUNCH_ARGS is_simulation:=true "vehicle_param_file:=${vehicle_info}"
     GLOBAL_PARAM_FILES "${vehicle_info}"
     TIMEOUT 300
+    JOBS 4
     VIDEO_ON_FAILURE
   )
   # The scenario is a logical one: each test runs every case of it, judged by its gate.

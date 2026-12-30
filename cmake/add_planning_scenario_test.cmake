@@ -30,6 +30,9 @@
 #   [GATE]                              SCENARIO is a logical scenario: run every case the
 #                                       framework expands it to, and pass when the gate its
 #                                       document states does (scenario-gate); TIMEOUT is for all
+#   [JOBS <n>]                          with GATE, run n cases at a time, each on a simulator of its
+#                                       own; default 1. AUTOWARE_PLANNING_SCENARIO_JOBS in the
+#                                       environment of colcon test sets it for every test
 #   [VIDEO]                             draw every run as an MP4, a bird's-eye view, beside its
 #                                       trajectory log; AUTOWARE_PLANNING_SCENARIO_VIDEO=1 in the
 #                                       environment of colcon test does so for every test
@@ -64,7 +67,7 @@ function(add_planning_scenario_test name)
   set(slice_single LAUNCH_PACKAGE OUTPUT_TOPIC MAP_SOURCE)
   set(slice_multi LAUNCH_ARGS GLOBAL_PARAM_FILES INCLUDE_NODES EXCLUDE_NODES REMAPS PARAMS)
   cmake_parse_arguments(PARSE_ARGV 1 pst "GATE;VIDEO;VIDEO_ON_FAILURE"
-    "SCENARIO;SCENARIO_PACKAGE;MAP;TIMEOUT;LAUNCH_FILE;POLICY;${slice_single}"
+    "SCENARIO;SCENARIO_PACKAGE;MAP;TIMEOUT;JOBS;LAUNCH_FILE;POLICY;${slice_single}"
     "PYTHONPATH;ARGS;ENV;${slice_multi}")
   if(pst_UNPARSED_ARGUMENTS)
     message(FATAL_ERROR
@@ -117,6 +120,9 @@ function(add_planning_scenario_test name)
   if(pst_GATE)
     list(APPEND cmd --gate)
   endif()
+  if(pst_JOBS)
+    list(APPEND cmd "--jobs=${pst_JOBS}")
+  endif()
   if(pst_VIDEO)
     list(APPEND cmd --video)
   endif()
@@ -142,4 +148,8 @@ function(add_planning_scenario_test name)
     TIMEOUT ${ctest_timeout}
   )
   set_tests_properties(${name} PROPERTIES LABELS "planning_scenario")
+  if(pst_JOBS)
+    # What it takes of ctest -j.
+    set_tests_properties(${name} PROPERTIES PROCESSORS "${pst_JOBS}")
+  endif()
 endfunction()

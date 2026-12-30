@@ -77,6 +77,12 @@ GATE_PASSED = 0
 BATCH_FINISHED = (0, 1)
 #: ``1`` draws the videos of every test, whatever its options say.
 VIDEO_ENV = "AUTOWARE_PLANNING_SCENARIO_VIDEO"
+#: How many cases of a batch run at a time, in every test: over ``--jobs``.
+JOBS_ENV = "AUTOWARE_PLANNING_SCENARIO_JOBS"
+#: Where the framework starts looking for the ports and the ROS domain of each job of a batch:
+#: clear of every slot of :mod:`.run_slot`, whose locks it does not see.
+JOBS_PORT_BASE = 22000
+JOBS_DOMAIN_BASE = 201
 #: For all the videos of a test: ``add_planning_scenario_test()`` allows for it on top of TIMEOUT.
 VIDEO_TIMEOUT_S = 300.0
 
@@ -84,6 +90,13 @@ VIDEO_TIMEOUT_S = 300.0
 def is_multirun(overrides: Sequence[str]) -> bool:
     """Whether *overrides* ask for a batch, as Hydra reads them (``--multirun`` or ``-m``)."""
     return any(o in ("--multirun", "-m") for o in overrides)
+
+
+def _jobs(text: str) -> int:
+    jobs = int(text)
+    if jobs < 1:
+        raise ValueError(f"{jobs} jobs: at least 1")
+    return jobs
 
 
 def _site_packages(python: Path) -> str:
@@ -301,6 +314,7 @@ def run_planning_scenario(
     gate: bool = False,
     video: bool = False,
     video_on_failure: bool = False,
+    jobs: int = 1,
 ) -> ScenarioRun:
     """Run one scenario with *policy* (``module:factory``) driving the ego.
 
@@ -311,10 +325,12 @@ def run_planning_scenario(
     *pythonpath* is where *policy*'s module is. With *gate*, the scenario is a logical one: every
     case of it runs, and the gate in its document decides instead of the cases. With *video*, or
     ``AUTOWARE_PLANNING_SCENARIO_VIDEO=1``, every run is drawn as an MP4 beside its log;
-    with *video_on_failure*, only when the test failed.
+    with *video_on_failure*, only when the test failed. A batch runs *jobs* of its cases at a
+    time (``AUTOWARE_PLANNING_SCENARIO_JOBS`` over it), each on a simulator of its own.
     """
     if gate:
         overrides = batch_overrides(overrides)
+    jobs = _jobs(os.environ.get(JOBS_ENV) or str(jobs))
     python = python or scenario_python()
     output_dir = Path(output_dir).resolve()
     if output_dir.exists():
@@ -345,14 +361,24 @@ def run_planning_scenario(
     ]
     log_path = output_dir / "scenario.log"
     with take_slot() as slot, open(log_path, "w", encoding="utf-8") as log:
-        run_env["ROS_DOMAIN_ID"] = str(slot.domain_id)
+        if batch_dir is not None and jobs > 1:
+            # The framework gives each job ports and a ROS domain of its own.
+            defaults: dict[str, Any] = {
+                "launcher": "local",
+                "launcher.jobs": jobs,
+                "launcher.port_base": JOBS_PORT_BASE,
+            }
+            run_env["ROS_DOMAIN_ID"] = str(JOBS_DOMAIN_BASE)
+        else:
+            defaults = {
+                "server.port": slot.server_port,
+                "traffic_manager.port": slot.traffic_manager_port,
+            }
+            run_env["ROS_DOMAIN_ID"] = str(slot.domain_id)
         run_env.update(env or {})
-        for key, port in (
-            ("server.port", slot.server_port),
-            ("traffic_manager.port", slot.traffic_manager_port),
-        ):
+        for key, value in defaults.items():
             if not any(o.startswith(f"{key}=") for o in overrides):
-                command.append(f"{key}={port}")
+                command.append(f"{key}={value}")
         start = time.monotonic()
         try:
             returncode = subprocess.run(
@@ -524,6 +550,9 @@ def make_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="run every case of the logical scenario and judge it by its document's gate",
     )
+    parser.add_argument(
+        "--jobs", type=_jobs, default=1, help="cases of a batch (--gate) to run at a time"
+    )
     parser.add_argument("--video", action="store_true", help="draw every run as an MP4")
     parser.add_argument(
         "--video-on-failure", action="store_true", help="the same, only when the test fails"
@@ -574,6 +603,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         gate=args.gate,
         video=args.video,
         video_on_failure=args.video_on_failure,
+        jobs=args.jobs,
     )
     if args.junit:
         write_junit(args.junit, run, args.name)
