@@ -234,6 +234,11 @@ whatever the records it left say, and when there is nothing to judge (no gate in
 The runner expands a scenario only in a batch and makes a batch only of a pattern, so
 `stop_sign` is passed as `stop_sig[n]`, which matches nothing else.
 
+With `JOBS n` (`--jobs`), or `AUTOWARE_PLANNING_SCENARIO_JOBS`, the framework runs n cases of the
+batch at a time (`launcher=local launcher.jobs=n`) and leaves the results one job would. It takes the
+jobs' ports and ROS domains by locks of its own, so it starts looking above the ones of
+`run_slot.py`.
+
 With `VIDEO` (`--video`), or `AUTOWARE_PLANNING_SCENARIO_VIDEO=1`, the framework's `scenario-video`
 draws each run's own log (`*.trajectory.jsonl`) as an MP4 once the run is over, as `scenario-gate`
 judges a batch: in the scenario environment, so this package knows neither the log's format nor
