@@ -206,6 +206,23 @@ def test_the_videos_are_drawn_when_asked_for(fake_python, tmp_path, monkeypatch,
     assert run.summary().get("videos") == ([str(video)] if asked else None)
 
 
+@pytest.mark.parametrize("passed", [True, False])
+def test_on_failure_only_a_failed_test_has_its_videos_drawn(
+    fake_python, tmp_path, monkeypatch, passed
+):
+    monkeypatch.delenv(scenario_test.VIDEO_ENV, raising=False)
+    run = scenario_test.run_planning_scenario(
+        "stop_sign",
+        "pkg:factory",
+        ["scenario=stop_sign"],
+        tmp_path / "out",
+        python=fake_python(_case(passed, 29)),
+        video_on_failure=True,
+    )
+    assert run.passed == passed
+    assert run.videos == ([] if passed else [tmp_path / "out" / "Scenario.mp4"])
+
+
 def test_a_video_that_cannot_be_drawn_is_only_reported(fake_python, tmp_path, capfd):
     empty = tmp_path / "empty"
     empty.mkdir()

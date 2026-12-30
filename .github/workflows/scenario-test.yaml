@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      jobs:
+        description: How many tests run at a time (default - the variable SCENARIO_TEST_JOBS, or 2)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -18,6 +24,8 @@ jobs:
         shell: bash
     env:
       AUTOWARE_PLANNING_SCENARIO_REQUIRED: "1"
+      # ctest's own setting for how many tests run at a time.
+      CTEST_PARALLEL_LEVEL: ${{ inputs.jobs || vars.SCENARIO_TEST_JOBS || '2' }}
     steps:
       - uses: actions/checkout@v7
         with:

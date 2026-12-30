@@ -75,7 +75,7 @@ BATCH_SUBDIR = "batch"
 GATE_PASSED = 0
 #: The runner's exit statuses after which the gate decides: every case passed, or some did not.
 BATCH_FINISHED = (0, 1)
-#: ``1`` draws the videos of every test, ``--video`` or not.
+#: ``1`` draws the videos of every test, whatever its options say.
 VIDEO_ENV = "AUTOWARE_PLANNING_SCENARIO_VIDEO"
 #: For all the videos of a test: ``add_planning_scenario_test()`` allows for it on top of TIMEOUT.
 VIDEO_TIMEOUT_S = 300.0
@@ -300,6 +300,7 @@ def run_planning_scenario(
     python: Optional[Path] = None,
     gate: bool = False,
     video: bool = False,
+    video_on_failure: bool = False,
 ) -> ScenarioRun:
     """Run one scenario with *policy* (``module:factory``) driving the ego.
 
@@ -309,7 +310,8 @@ def run_planning_scenario(
     (:mod:`~colcon_minicarla_test.run_slot`), unless *overrides* or *env* name them.
     *pythonpath* is where *policy*'s module is. With *gate*, the scenario is a logical one: every
     case of it runs, and the gate in its document decides instead of the cases. With *video*, or
-    ``AUTOWARE_PLANNING_SCENARIO_VIDEO=1``, every run is drawn as an MP4 beside its log.
+    ``AUTOWARE_PLANNING_SCENARIO_VIDEO=1``, every run is drawn as an MP4 beside its log;
+    with *video_on_failure*, only when the test failed.
     """
     if gate:
         overrides = batch_overrides(overrides)
@@ -389,7 +391,8 @@ def run_planning_scenario(
         run.planning_records = [
             json.loads(line) for line in records.read_text().splitlines() if line
         ]
-    if video or os.environ.get(VIDEO_ENV, "0") == "1":
+    video = video or os.environ.get(VIDEO_ENV, "0") == "1"
+    if video or (video_on_failure and not run.passed):
         run.videos = draw_videos(python, output_dir, run_env)
     return run
 
@@ -522,6 +525,9 @@ def make_parser() -> argparse.ArgumentParser:
         help="run every case of the logical scenario and judge it by its document's gate",
     )
     parser.add_argument("--video", action="store_true", help="draw every run as an MP4")
+    parser.add_argument(
+        "--video-on-failure", action="store_true", help="the same, only when the test fails"
+    )
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--junit", type=Path)
     parser.add_argument("--timeout", type=float, default=600.0)
@@ -567,6 +573,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         python=python,
         gate=args.gate,
         video=args.video,
+        video_on_failure=args.video_on_failure,
     )
     if args.junit:
         write_junit(args.junit, run, args.name)
