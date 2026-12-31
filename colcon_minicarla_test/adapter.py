@@ -220,6 +220,8 @@ class PlannerAdapter:
         self._closed = False
         self._latest: dict[str, Any] = {}
         self._received_at: dict[str, float] = {}
+        #: The messages received since the last tick, by output name.
+        self._received: dict[str, list[Any]] = {}
         self._time: Optional[float] = None
         #: The sim time the planners are at, and the one of the first tick (ns).
         self._now_ns: Optional[int] = None
@@ -371,7 +373,8 @@ class PlannerAdapter:
             if name not in self._inputs:
                 raise KeyError(f"no topic configured for input {name!r}")
             spec = self._inputs[name]
-            self._io.publish(spec.topic, serialize_message(msg))
+            for one in msg if isinstance(msg, (list, tuple)) else [msg]:
+                self._io.publish(spec.topic, serialize_message(one))
             if spec.reliable:
                 published.append(spec.topic)
         for topic in published:
@@ -425,7 +428,9 @@ class PlannerAdapter:
         for name, spec in self._outputs.items():
             received = self._io.take(spec.topic)
             if received:
-                self._latest[name] = deserialize_message(received[-1], spec.msg_type)
+                messages = [deserialize_message(data, spec.msg_type) for data in received]
+                self._received.setdefault(name, []).extend(messages)
+                self._latest[name] = messages[-1]
                 self._received_at[name] = now
                 updated.add(name)
         return updated
@@ -433,10 +438,13 @@ class PlannerAdapter:
     def _output(self, inputs: PlanningInput, updated: set[str]) -> PlanningOutput:
         standard = {k: v for k, v in self._latest.items() if k in OUTPUT_TYPES}
         extra = {k: v for k, v in self._latest.items() if k not in OUTPUT_TYPES}
+        received = {name: tuple(messages) for name, messages in self._received.items()}
+        self._received = {}
         return PlanningOutput(
             stamp=inputs.stamp,
             extra=extra,
             updated_fields=frozenset(updated),
             received_at=dict(self._received_at),
+            received=received,
             **standard,
         )

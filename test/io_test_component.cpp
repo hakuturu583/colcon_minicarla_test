@@ -34,10 +34,11 @@ public:
   explicit Doubler(const rclcpp::NodeOptions & options) : Node("doubler", options)
   {
     using std_msgs::msg::Float64;
-    echo_pub_ = create_publisher<Float64>("~/output/echo", 1);
-    timer_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/output/timer", 1);
+    const auto depth = static_cast<size_t>(declare_parameter<int>("depth", 1));
+    echo_pub_ = create_publisher<Float64>("~/output/echo", depth);
+    timer_pub_ = create_publisher<std_msgs::msg::Float64MultiArray>("~/output/timer", depth);
     callback_sub_ =
-      create_subscription<Float64>("~/input/value", 1, [this](Float64::ConstSharedPtr msg) {
+      create_subscription<Float64>("~/input/value", depth, [this](Float64::ConstSharedPtr msg) {
         Float64 out;
         out.data = 2.0 * msg->data;
         echo_pub_->publish(out);

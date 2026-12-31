@@ -183,6 +183,11 @@ with PlannerAdapter(config) as planner:
     assert out.updated("path_with_lane_id")
 ```
 
+A topic can carry several messages a tick, each of which counts: the CAN frames of a vehicle
+interface, say. Give a list as the extra input, published in its order, and read
+`out.all("<name>")`, every message received since the last tick, oldest first. Both need a
+`TopicSpec.depth`, and a queue in the node, that holds them all.
+
 `pytest_plugins = ["colcon_minicarla_test.fixtures"]` adds the `planner_adapter` and
 `planning_scenario` fixtures.
 

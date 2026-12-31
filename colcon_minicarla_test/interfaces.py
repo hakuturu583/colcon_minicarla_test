@@ -98,7 +98,8 @@ class PlanningInput:
     trajectory: Optional[Any] = None
     candidate_trajectories: Optional[Any] = None
     velocity_limit: Optional[Any] = None
-    #: Messages for the planner-specific topics of PlannerConfig.extra_inputs, by name.
+    #: Messages for the planner-specific topics of PlannerConfig.extra_inputs, by name. A list or a
+    #: tuple is several messages for one topic, published in its order (the CAN frames of a tick).
     extra: dict[str, Any] = field(default_factory=dict)
 
     def messages(self) -> dict[str, Any]:
@@ -143,6 +144,15 @@ class PlanningOutput:
     extra: dict[str, Any] = field(default_factory=dict)
     updated_fields: frozenset[str] = frozenset()
     received_at: dict[str, float] = field(default_factory=dict)
+    received: dict[str, tuple[Any, ...]] = field(default_factory=dict)
+
+    def all(self, name: str) -> tuple[Any, ...]:
+        """Every message received on ``name`` since the last tick, oldest first.
+
+        For a topic that carries several messages a tick, each of which counts. The topic's
+        ``TopicSpec.depth`` has to hold them all: a reader keeps no more.
+        """
+        return self.received.get(name, ())
 
     def updated(self, name: str) -> bool:
         """Whether ``name`` (a field or an extra output) was received during this tick."""

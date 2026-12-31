@@ -77,6 +77,29 @@ def test_callback_subscription_answers_within_the_tick(use_intra_process_comms):
             assert output.extra["echo"].data == 2.0 * i
 
 
+def test_several_messages_on_one_topic_in_a_tick():
+    config = make_config(use_intra_process_comms=False)
+    # A 100 Hz timer publishes several times in a tick of 0.05 s.
+    config.components[0].parameters = {"rate_hz": 100.0, "depth": 20}
+    config.extra_inputs["value"].depth = 20
+    config.extra_outputs["echo"].depth = 20
+    config.extra_outputs["timer"].depth = 20
+    with PlannerAdapter(config) as planner:
+        planner.tick(planner.make_input(100.0))
+        values = [float(i) for i in range(12)]
+        output = planner.tick(
+            planner.make_input(100.05, value=[Float64(data=value) for value in values])
+        )
+        assert [message.data for message in output.all("echo")] == [2.0 * v for v in values]
+        assert output.extra["echo"].data == 2.0 * values[-1]
+        stamps = [message.data[0] for message in output.all("timer")]
+        assert stamps == pytest.approx([100.01, 100.02, 100.03, 100.04, 100.05])
+        # The next tick starts anew; the newest message stays.
+        output = planner.tick(planner.make_input(100.05))
+        assert output.all("echo") == ()
+        assert output.extra["echo"].data == 2.0 * values[-1]
+
+
 def test_timer_runs_on_the_published_sim_time():
     # 20 Hz simulation, 10 Hz planner: a fresh output every other tick, stamped with sim time.
     with PlannerAdapter(make_config(use_intra_process_comms=False)) as planner:
