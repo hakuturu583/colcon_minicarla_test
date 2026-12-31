@@ -14,31 +14,29 @@
 
 """Planning scenario tests: Autoware planners ticked in-process from a scenario test.
 
-The one operation is ``output = planner.tick(inputs)``; see docs/design.md.
+The one operation is ``output = ticker.tick(seconds, name=message)``; see docs/design.md.
 """
 
-from .adapter import ComponentConfig
-from .adapter import PlannerAdapter
-from .adapter import PlannerConfig
-from .adapter import PlannerNotReadyError
 from .interfaces import INPUT_TYPES
 from .interfaces import OUTPUT_TYPES
-from .interfaces import PlanningInput
-from .interfaces import PlanningOutput
+from .interfaces import TickOutput
 from .interfaces import TopicSpec
 from .launch_slice import LaunchSlice
 from .launch_slice import SliceReport
+from .node_ticker import ComponentConfig
+from .node_ticker import NodeTicker
+from .node_ticker import NodeTickerConfig
+from .node_ticker import NotConnectedError
 
 __all__ = [
     "ComponentConfig",
     "INPUT_TYPES",
     "LaunchSlice",
+    "NodeTicker",
+    "NodeTickerConfig",
+    "NotConnectedError",
     "OUTPUT_TYPES",
-    "PlannerAdapter",
-    "PlannerConfig",
-    "PlannerNotReadyError",
-    "PlanningInput",
-    "PlanningOutput",
     "SliceReport",
+    "TickOutput",
     "TopicSpec",
 ]

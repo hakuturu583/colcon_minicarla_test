@@ -16,7 +16,7 @@
 The launch file stays the one place the planners are described: which nodes, with which
 parameters and remappings. A slice picks some of its nodes; this module reads the launch
 file without starting anything, turns the picked nodes into components
-(:class:`~colcon_minicarla_test.adapter.ComponentConfig`), loads them once to read
+(:class:`~colcon_minicarla_test.node_ticker.ComponentConfig`), loads them once to read
 from the ROS graph what each one publishes and subscribes to, and from that decides
 
 - the slice's inputs: topics a node of the slice reads and none publishes. The scenario's
@@ -57,10 +57,10 @@ from typing import Sequence
 from ament_index_python.packages import get_package_prefix
 from ament_index_python.packages import get_package_share_directory
 
-from .adapter import ComponentConfig
-from .adapter import InputSource
-from .adapter import PlannerConfig
-from .adapter import parameter_args
+from .node_ticker import ComponentConfig
+from .node_ticker import InputSource
+from .node_ticker import NodeTickerConfig
+from .node_ticker import parameter_args
 from .interfaces import INPUT_TYPES
 from .interfaces import OUTPUT_TYPES
 from .interfaces import TickState
@@ -73,7 +73,7 @@ SLICE_ENV = "PLANNING_SCENARIO_SLICE"
 
 #: Topics every node has; never a slice's input or output.
 _INFRASTRUCTURE_TOPICS = frozenset({"/rosout", "/parameter_events", "/clock"})
-#: The PlanningInput fields the scenario's ground truth fills, by message type.
+#: The inputs the scenario's ground truth fills, by message type.
 GROUND_TRUTH_INPUTS: dict[str, str] = {
     INPUT_TYPES[name]: name for name in ("odometry", "acceleration", "predicted_objects", "route")
 }
@@ -297,7 +297,7 @@ class SliceReport:
 
     nodes: list[str]
     execution_order: list[str]
-    #: Slice inputs and what feeds them: a PlanningInput field, a default, or None (nothing).
+    #: Slice inputs and what feeds them: a ground-truth input, a default, or None (nothing).
     inputs: dict[str, Optional[str]]
     output: str
     internal: list[str]
@@ -490,7 +490,7 @@ class LaunchSlice:
             return False
         return self.include is None or any(name in self.include for name in names)
 
-    def planner_config(self, lanelet2_map_path: str) -> PlannerConfig:
+    def planner_config(self, lanelet2_map_path: str) -> NodeTickerConfig:
         """Load the slice once to read its topics, then describe it as the test's planners."""
         providers = list(self.providers(lanelet2_map_path))
         if self._loaded is None:
@@ -582,7 +582,7 @@ def plan_slice(
     endpoints: Endpoints,
     output_topic: Optional[str],
     default_inputs: Mapping[str, InputSource],
-) -> tuple[PlannerConfig, SliceReport]:
+) -> tuple[NodeTickerConfig, SliceReport]:
     """Decide the slice's inputs, output and execution order from its nodes' endpoints."""
     everything = [*providers, *components]
     published: dict[str, str] = {}
@@ -596,7 +596,6 @@ def plan_slice(
 
     # Inputs: read by the slice, published by none of it.
     inputs: dict[str, TopicSpec] = {}
-    extra_inputs: dict[str, TopicSpec] = {}
     input_sources: dict[str, InputSource] = {}
     input_copies: dict[str, str] = {}
     startup_inputs: dict[str, Any] = {}
@@ -613,17 +612,17 @@ def plan_slice(
                 inputs[field_name] = spec
             else:
                 name = _input_name(topic)
-                extra_inputs[name] = spec
+                inputs[name] = spec
                 input_copies[name] = field_name
             fed_by[topic] = f"ground truth ({field_name})"
         elif type_name in default_inputs:
             name = _input_name(topic)
-            extra_inputs[name] = spec
+            inputs[name] = spec
             input_sources[name] = default_inputs[type_name]
             fed_by[topic] = f"default {type_name.rsplit('/', 1)[-1]}"
         elif (message := startup_message(type_name)) is not None:
             name = _input_name(topic)
-            extra_inputs[name] = spec
+            inputs[name] = spec
             startup_inputs[name] = message
             fed_by[topic] = f"{type_name.rsplit('/', 1)[-1]} (once, before the first tick)"
         else:
@@ -649,12 +648,11 @@ def plan_slice(
         raise LaunchSliceError(f"no node of the slice publishes {output_topic}")
 
     order, cycles = _execution_order(everything, endpoints)
-    config = PlannerConfig(
+    config = NodeTickerConfig(
         components=everything,
         execution_order=order,
         inputs=inputs,
         outputs={"trajectory": TopicSpec(output_topic, _message(TRAJECTORY_TYPE))},
-        extra_inputs=extra_inputs,
         input_copies=input_copies,
         input_sources=input_sources,
         startup_inputs=startup_inputs,
@@ -696,7 +694,9 @@ def _execution_order(
 
 
 def _input_name(topic: str) -> str:
-    return topic.strip("/").replace("/", "__")
+    name = topic.strip("/").replace("/", "__")
+    # The names of the ground truth's inputs are taken.
+    return f"{name}__topic" if name in GROUND_TRUTH_INPUTS.values() else name
 
 
 def _message(type_name: str) -> type:

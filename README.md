@@ -139,10 +139,11 @@ which case each one shows. A video that cannot be drawn does not fail the test; 
 
 - Traffic lights are not mapped onto the Lanelet2 map: planners get an empty message.
 - No TF is published.
-- One slice per process, and planning only: perception and control nodes are not driven.
+- One slice per process, and in a scenario planning only: perception and control nodes are not driven.
+  Ticked from pytest, without a scenario, any composable node will do.
 
 [docs/design.md](docs/design.md) explains how a tick works, how a launch file is
-sliced, building the planners in Python instead (`POLICY`), stepping planners from pytest without a scenario, and the
+sliced, building the planners in Python instead (`POLICY`), ticking nodes from pytest without a scenario (`NodeTicker`), and the
 findings behind the design.
 
 ## License

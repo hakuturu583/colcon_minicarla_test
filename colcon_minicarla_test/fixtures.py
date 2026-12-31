@@ -17,7 +17,7 @@ Use them from a test module or ``conftest.py``::
 
     pytest_plugins = ["colcon_minicarla_test.fixtures"]
 
-``planner_adapter`` drives planners tick by tick from the test itself (no scenario, no
+``node_ticker`` drives nodes tick by tick from the test itself (no scenario, no
 simulator); ``planning_scenario`` runs a whole closed-loop scenario in the scenario
 environment and returns its :class:`~colcon_minicarla_test.scenario_test.ScenarioRun`.
 """
@@ -32,8 +32,8 @@ from typing import Sequence
 
 import pytest
 
-from .adapter import PlannerAdapter
-from .adapter import PlannerConfig
+from .node_ticker import NodeTicker
+from .node_ticker import NodeTickerConfig
 from .scenario_env import ScenarioEnvironmentMissing
 from .scenario_env import scenario_python
 from .scenario_test import ScenarioRun
@@ -41,22 +41,22 @@ from .scenario_test import run_planning_scenario
 
 
 @pytest.fixture
-def planner_adapter() -> Iterator[Callable[[PlannerConfig], PlannerAdapter]]:
-    """Start planners from a :class:`PlannerConfig`; every one started is closed after the test.
+def node_ticker() -> Iterator[Callable[[NodeTickerConfig], NodeTicker]]:
+    """Start nodes from a :class:`NodeTickerConfig`; every one started is closed after the test.
 
-    Only one adapter runs at a time (they share the process's default rclcpp context).
+    Only one ticker runs at a time (they share the process's default rclcpp context).
     """
-    started: list[PlannerAdapter] = []
+    started: list[NodeTicker] = []
 
-    def start(config: PlannerConfig) -> PlannerAdapter:
-        adapter = PlannerAdapter(config)
-        adapter.start()
-        started.append(adapter)
-        return adapter
+    def start(config: NodeTickerConfig) -> NodeTicker:
+        ticker = NodeTicker(config)
+        ticker.start()
+        started.append(ticker)
+        return ticker
 
     yield start
-    for adapter in reversed(started):
-        adapter.close()
+    for ticker in reversed(started):
+        ticker.close()
 
 
 @pytest.fixture
