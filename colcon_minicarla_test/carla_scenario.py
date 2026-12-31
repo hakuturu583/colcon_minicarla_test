@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""PlannerAdapter behind autoware_carla_scenario's existing driver-policy hook.
+"""NodeTicker behind autoware_carla_scenario's existing driver-policy hook.
 
 autoware_carla_scenario already hands the ego to a policy in its own process, called from its
 ScenarioRunner's tick loop (``ego.entity=carla_driver driver.policy=module:factory
 driver.transport=direct``), and tracks the policy's plan with its TrajectoryFollower. This module
-is that policy: every policy step it builds a PlanningInput from the step's ground truth, ticks
+is that policy: every policy step it builds the inputs from the step's ground truth, ticks
 the planners, and returns their trajectory. The runner, the simulator (mini-carla or CARLA), the
 follower, the conditions and the result files are the framework's own.
 
@@ -44,11 +44,10 @@ from carla_driver_interface.geometry import Pose as RigPose
 from carla_driver_interface.geometry import Trajectory as RigTrajectory
 import numpy as np
 
-from .adapter import PlannerAdapter
-from .adapter import PlannerConfig
+from .node_ticker import NodeTicker
+from .node_ticker import NodeTickerConfig
 from . import ground_truth as gt
-from .interfaces import PlanningInput
-from .interfaces import PlanningOutput
+from .interfaces import TickOutput
 from .interfaces import TickState
 from .interfaces import to_time
 from .launch_slice import LaunchSlice
@@ -61,7 +60,7 @@ _LOG = logging.getLogger(__name__)
 class ScenarioDriverConfig:
     #: The planners: a config, or a factory given the scenario's Lanelet2 map path
     #: (``map_source``), so one pipeline runs on every scenario's map.
-    planner: PlannerConfig | Callable[[str], PlannerConfig]
+    planner: NodeTickerConfig | Callable[[str], NodeTickerConfig]
     #: Close the loop on the planners' trajectory; False: the ego follows the route
     #: (carla_driver_interface's route_follower) and the planners are only evaluated.
     closed_loop: bool = True
@@ -90,7 +89,7 @@ class _Session:
     #: The Lanelet2 map routes are matched on, and its routing graph.
     lanelet_map: Any = None
     routing_graph: Any = None
-    planner: Optional[PlannerAdapter] = None
+    ticker: Optional[NodeTicker] = None
     ticks: int = 0
     route_sent: bool = False
 
@@ -139,10 +138,10 @@ class PlanningScenarioDriver(BaseDriver):
 
     def _start_planners(self, s: _Session, lanelet2_map_path: str) -> None:
         config = self.config.planner
-        if not isinstance(config, PlannerConfig):
+        if not isinstance(config, NodeTickerConfig):
             config = config(lanelet2_map_path)
-        s.planner = PlannerAdapter(config)
-        s.planner.start()
+        s.ticker = NodeTicker(config)
+        s.ticker.start()
 
     def _start_on_map_set(self, s: _Session, ctx: DriveContext) -> None:
         if ctx.map is None:
@@ -167,8 +166,8 @@ class PlanningScenarioDriver(BaseDriver):
     def on_session_close(self, session: SessionState) -> None:
         if self._session is None:
             return
-        if self._session.planner is not None:
-            self._session.planner.close()
+        if self._session.ticker is not None:
+            self._session.ticker.close()
         if self._session.log is not None:
             self._session.log.close()
         _LOG.info("planners closed after %d ticks", self._session.ticks)
@@ -180,11 +179,10 @@ class PlanningScenarioDriver(BaseDriver):
         s = self._session
         assert s is not None, "drive() outside a session"
         seconds = ctx.time_now_us * 1e-6
-        if s.planner is None:
+        if s.ticker is None:
             self._start_on_map_set(s, ctx)
-        assert s.planner is not None
-        inputs = self.build_input(ctx, s)
-        output = s.planner.tick(inputs)
+        assert s.ticker is not None
+        output = s.ticker.tick(to_time(seconds), self.build_inputs(ctx, s))
         s.ticks += 1
         record = self._record(seconds, ctx, output, s)
         if s.log is not None:
@@ -200,7 +198,7 @@ class PlanningScenarioDriver(BaseDriver):
         )
         return result
 
-    def build_input(self, ctx: DriveContext, s: _Session) -> PlanningInput:
+    def build_inputs(self, ctx: DriveContext, s: _Session) -> dict[str, Any]:
         seconds = ctx.time_now_us * 1e-6
         stamp = to_time(seconds)
         session = ctx.session
@@ -214,16 +212,16 @@ class PlanningScenarioDriver(BaseDriver):
         ang = _vec(dyn.angular_velocity) if dyn is not None else (0.0, 0.0, 0.0)
         acc = _vec(dyn.linear_acceleration) if dyn is not None else (0.0, 0.0, 0.0)
 
-        assert s.planner is not None
-        config = s.planner.config
+        assert s.ticker is not None
+        config = s.ticker.config
         # Only what the planners were configured to read is built.
-        inputs = PlanningInput(stamp=stamp)
+        inputs: dict[str, Any] = {}
         if "odometry" in config.inputs:
-            inputs.odometry = gt.ego_odometry(stamp, ego_map, lin, ang)
+            inputs["odometry"] = gt.ego_odometry(stamp, ego_map, lin, ang)
         if "acceleration" in config.inputs:
-            inputs.acceleration = gt.ego_acceleration(stamp, acc)
+            inputs["acceleration"] = gt.ego_acceleration(stamp, acc)
         if "predicted_objects" in config.inputs:
-            inputs.predicted_objects = gt.predicted_objects(
+            inputs["predicted_objects"] = gt.predicted_objects(
                 stamp,
                 _actors(ctx, s.offset),
                 self.config.prediction_horizon_s,
@@ -231,13 +229,13 @@ class PlanningScenarioDriver(BaseDriver):
             )
         if "route" in config.inputs and not s.route_sent and len(route_rig) >= 2:
             route_map = local_to_rig.transform_points(route_rig) + np.asarray(s.offset)
-            inputs.route = self._route(s, stamp, ego_map, route_map)
-            s.route_sent = inputs.route is not None
+            inputs["route"] = self._route(s, stamp, ego_map, route_map)
+            s.route_sent = inputs["route"] is not None
         tick = TickState(stamp, s.ticks == 0, ego_map)
         for name, make in config.input_sources.items():
             message = make(tick)
             if message is not None:
-                inputs.extra[name] = message
+                inputs[name] = message
         return inputs
 
     @staticmethod
@@ -311,16 +309,17 @@ class PlanningScenarioDriver(BaseDriver):
         _LOG.info("route over lanelets %s", sequence)
         return gt.lanelet_route(stamp, ego_map, goal, sequence)
 
-    def _plan_in_rig(self, ctx: DriveContext, output: PlanningOutput, s: _Session) -> RigTrajectory:
+    def _plan_in_rig(self, ctx: DriveContext, output: TickOutput, s: _Session) -> RigTrajectory:
         session = ctx.session
         with session.lock:
             local_to_rig = session.latest_pose()
         plan = RigTrajectory.empty()
         timed = []
-        if output.trajectory is not None:
+        trajectory = output.get("trajectory")
+        if trajectory is not None:
             ego = local_to_rig.position
             timed = gt.trajectory_to_timed_poses(
-                output.trajectory,
+                trajectory,
                 ctx.time_now_us * 1e-6,
                 ego_xy=(ego[0] + s.offset[0], ego[1] + s.offset[1]),
             )
@@ -342,16 +341,16 @@ class PlanningScenarioDriver(BaseDriver):
             )
         return plan.transform(local_to_rig.inverse())
 
-    def _record(self, seconds: float, ctx: DriveContext, output: PlanningOutput, s: _Session):
+    def _record(self, seconds: float, ctx: DriveContext, output: TickOutput, s: _Session):
         record: dict[str, Any] = {"t": seconds, "tick": s.ticks}
-        for name in [*s.planner.config.outputs, *s.planner.config.extra_outputs]:
+        for name in s.ticker.config.outputs:
             record[f"updated.{name}"] = int(output.updated(name))
             age = output.age(name)
             if age is not None:
                 record[f"age.{name}"] = age
-        for name, wall in s.planner.last_spin_s.items():
+        for name, wall in s.ticker.last_spin_s.items():
             record[f"spin_s.{name}"] = wall
-        traj = output.trajectory
+        traj = output.get("trajectory")
         if traj is not None:
             v = [p.longitudinal_velocity_mps for p in traj.points]
             record["trajectory.points"] = len(v)

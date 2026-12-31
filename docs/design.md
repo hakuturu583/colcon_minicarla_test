@@ -22,7 +22,7 @@ trajectory and judges the run with the scenario framework's evaluators.
  │   └─ carla_driver ego, transport=direct                                              │
  │        └─ driver.policy = the launch file slice of the CMake call, or POLICY       │
  │             PlanningScenarioDriver (colcon_minicarla_test.carla_scenario)        │
- │               ground truth ─► PlanningInput ─► PlannerAdapter.tick() ─► PlanningOutput│
+ │               ground truth ─► NodeTicker.tick() ─► TickOutput              │
  │                                                  │                     │             │
  │               timed poses (rig frame) ◄──────────┼─────── trajectory ◄─┘             │
  │                                                  ▼                                   │
@@ -41,16 +41,16 @@ only to reach `rclcpp::Executor::execute_subscription` and `execute_timer`, whic
 
 ### One tick
 
-`PlannerAdapter.tick(inputs)`:
+`NodeTicker.tick(stamp, messages)`:
 
 1. stops at every moment since the last tick at which a timer of a planner is due. It moves time
    there, runs the planners as in step 4, and looks for the next one. A 100 Hz timer runs five
    times in a 20 Hz tick, each time with its own `now()`, on the inputs of the last tick;
-2. moves time to `inputs.stamp`: publishes `/clock` (`rosgraph_msgs/Clock`) and has every planner
+2. moves time to `stamp`: publishes `/clock` (`rosgraph_msgs/Clock`) and has every planner
    handle it before anything else runs, so no callback sees the time of the last tick. A planner
    that does not get it is an error. Every planner runs with `use_sim_time:=true`, and the
    components are built with `use_clock_thread(false)`;
-3. publishes every non-`None` input, then waits until every reliable subscriber acknowledged
+3. publishes every message given, then waits until every reliable subscriber acknowledged
    it (`wait_for_all_acked`): when the planners run, the inputs are in their queues;
 4. runs each executor in `execution_order` (a planner group per executor, so a downstream planner
    sees what its upstream published in the same tick): first the messages waiting, then the
@@ -58,14 +58,14 @@ only to reach `rclcpp::Executor::execute_subscription` and `execute_timer`, whic
    `spin_all` alone would run a due timer before the messages it works on, and callbacks that are
    ready together in any order. It only gets the rest: services, intra-process messages, events;
 5. spins the I/O executor and returns the latest message of every output, with which of
-   them were updated in this tick (`PlanningOutput.updated()`, `age()`).
+   them were updated in this tick (`TickOutput.updated()`, `age()`).
 
 Wall timers (`create_wall_timer`, or any timer on a steady clock) run on the same time. An
 `rcl_clock_t` holds the function that reads it, and `Executor::step_wall_timers` puts one there that
 returns the time the test has set. Only the timers' clocks are changed: they stand still until the
 first tick, which is their time 0.
 
-Before the first tick, with no `/clock` yet, `PlannerConfig.startup_inputs` are delivered and
+Before the first tick, with no `/clock` yet, `NodeTickerConfig.startup_inputs` are delivered and
 handled the same way: the map projector info, on which the map loader publishes the map. A
 planner that subscribes to both the map and its trigger (motion_velocity_planner) handles two
 messages waiting in one spin in an order rclcpp does not define; with the map in the first tick,
@@ -137,7 +137,7 @@ Each one has a test in `test/test_native.py` or was found by the closed-loop run
 | #   | Finding                                                                                                                                                                                                        | Consequence                                                                                       |
 | --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | 1   | `ComponentManager`'s public `get_component_resources` + `create_component_factory` build components without its services.                                                                                      | The stock manager, no services, no container process.                                             |
-| 2   | `tf2_ros::TransformListener` (behavior_velocity_planner) uses the global default context.                                                                                                                      | The binding initialises the default context; one adapter per process at a time.                   |
+| 2   | `tf2_ros::TransformListener` (behavior_velocity_planner) uses the global default context.                                                                                                                      | The binding initialises the default context; one ticker per process at a time.                    |
 | 3   | A timer on sim time fires once when `/clock` passes it, however many periods went by; the first tick fires every overdue timer.                                                                                  | Time stops at each deadline between two ticks (`test_timers_run_at_their_own_times_between_ticks`). |
 | 4   | An RMW (generic) publisher reaches a polled `take()` subscriber even when the planner has intra-process comms on.                                                                                              | Test inputs work for every planner.                                                               |
 | 5   | Planner → planner over intra-process comms into a polled reader (`InterProcessPollingSubscriber`) delivers nothing.                                                                                            | Such planners load with `use_intra_process_comms=False` (`test_planner_to_polled_planner`).       |
@@ -147,7 +147,7 @@ Each one has a test in `test/test_native.py` or was found by the closed-loop run
 | 9   | On mini-carla, the MKZ in first gear does not pull away at the default `throttle_deadband` of 0.3.                                                                                                             | `+planning_test=default` uses 0.4.                                                                |
 | 10  | A plugin built from a newer source tree than the binaries it loads into (stop_line 1.10.0 into a 1.9.0 behavior_velocity_planner) breaks loading of a later component in the same process (velocity_smoother). | Build a planner chain from one source tree (as AWF CI does).                                      |
 | 11  | A node that owns its plugins' loader (mission_planner up to Autoware Core 1.9) unloads their library in its destructor, before the base `Node` releases the weak pointers to the subscriptions the plugins made: a crash on closing.    | `ComponentLoader` keeps every loaded library until all its nodes are gone (`test_a_node_that_unloads_its_plugin_is_closed`). |
-| 12  | A node still alive when the default context is initialised again crashes, and a second shutdown of a closed `Context` ends the next adapter's: both happened when a closed adapter was still referenced.      | `PlannerAdapter.close()` lets go of every node, and `Context` shuts down once.                    |
+| 12  | A node still alive when the default context is initialised again crashes, and a second shutdown of a closed `Context` ends the next ticker's: both happened when a closed ticker was still referenced.        | `NodeTicker.close()` lets go of every node, and `Context` shuts down once.                        |
 | 13  | `spin_all` may run a subscription in a callback group of its own ahead of the `/clock` one: it saw the time of the last tick.                                                                                     | `/clock` is handled on its own, first (`test_an_input_is_handled_at_the_ticks_time`).             |
 | 14  | `rclcpp::Executor` keeps its subscriptions and timers in maps keyed by address: those ready together run in an order that differs between runs.                                                               | `Executor::run_ready` runs them in the order they were made (`test_the_machines_speed_does_not_matter`). |
 
@@ -166,24 +166,34 @@ Each one has a test in `test/test_native.py` or was found by the closed-loop run
 ### Tick by tick (pytest)
 
 ```python
-from colcon_minicarla_test import ComponentConfig, PlannerAdapter, PlannerConfig
+from colcon_minicarla_test import ComponentConfig, NodeTicker, NodeTickerConfig
 
-config = PlannerConfig(
+config = NodeTickerConfig(
     components=[ComponentConfig(package="autoware_path_generator",
                                 plugin="autoware::path_generator::PathGenerator",
                                 name="path_generator", executor="path_generator",
                                 parameter_files=[...], remappings={...},
                                 use_intra_process_comms=False)],
     execution_order=["path_generator"],
-    inputs={"odometry": TopicSpec("/localization/kinematic_state", INPUT_TYPES["odometry"]), ...},
-    outputs={"path_with_lane_id": TopicSpec(...)},
+    inputs={"odometry": "/localization/kinematic_state", ...},
+    outputs={"path_with_lane_id": "/planning/path_with_lane_id"},
 )
-with PlannerAdapter(config) as planner:
-    out = planner.tick(planner.make_input(0.05, odometry=..., route=..., vector_map=...))
+with NodeTicker(config) as ticker:
+    out = ticker.tick(0.05, odometry=..., route=..., vector_map=...)
     assert out.updated("path_with_lane_id")
+    path = out["path_with_lane_id"]
 ```
 
-`pytest_plugins = ["colcon_minicarla_test.fixtures"]` adds the `planner_adapter` and
+It is not only for planners: any composable node can be ticked. The names of `INPUT_TYPES` and
+`OUTPUT_TYPES` (Autoware's planning topics) need no more than a topic; any other name takes a
+`TopicSpec("/topic", MessageType)`.
+
+A topic can carry several messages a tick, each of which counts: the CAN frames of a vehicle
+interface, say. Give a list as the input, published in its order, and read
+`out.all("<name>")`, every message received since the last tick, oldest first. Both need a
+`TopicSpec.depth`, and a queue in the node, that holds them all.
+
+`pytest_plugins = ["colcon_minicarla_test.fixtures"]` adds the `node_ticker` and
 `planning_scenario` fixtures.
 
 ### Closed loop (CMake)
@@ -212,7 +222,7 @@ add_planning_scenario_test(rule_based_stop_sign
 
 The options say what to cut out of the launch file (next section). Planners that are not in a
 launch file are built in Python instead: `POLICY <module>:<factory>` names a function of
-`test/scenario/<module>.py` that returns a `PlanningScenarioDriver`, from a `PlannerConfig`
+`test/scenario/<module>.py` that returns a `PlanningScenarioDriver`, from a `NodeTickerConfig`
 factory that is given the scenario's Lanelet2 map path, or from a `LaunchSlice` with the options
 CMake does not have (`plugins`, `providers`, `default_inputs`).
 The test writes a JUnit result (`<name>.xunit.xml`) and, in
@@ -373,7 +383,7 @@ JerkFiltered smoother): 10.6 s of simulated time in 22.6 s of wall time (211 tic
 - A timer without a period (0) is always due. It runs once whenever time stops.
 - Replacing `rcl_clock_t::get_now` is not a documented extension point of rcl:
   `test_wall_timers_run_on_the_sim_time` tells when a ROS release changes it.
-- One `PlannerAdapter` per process at a time (the default rclcpp context, finding 2).
+- One `NodeTicker` per process at a time (the default rclcpp context, finding 2).
 - Traffic lights are sent empty: mapping CARLA's traffic lights onto Lanelet2 traffic-light
   regulatory elements is not done yet.
 - No TF is published; a planner that looks up `map`→`base_link` through TF needs it added.

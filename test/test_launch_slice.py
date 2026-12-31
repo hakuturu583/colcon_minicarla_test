@@ -17,7 +17,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from builtin_interfaces.msg import Time
-from colcon_minicarla_test.adapter import ComponentConfig
+from colcon_minicarla_test.node_ticker import ComponentConfig
 from colcon_minicarla_test.ground_truth import make_pose
 from colcon_minicarla_test.interfaces import TickState
 from colcon_minicarla_test.launch_slice import DEFAULT_INPUTS
@@ -112,11 +112,12 @@ def test_plan_slice_inputs_output_and_order():
     )
     config, report = plan_slice([], components, endpoints, None, DEFAULT_INPUTS)
     assert config.execution_order == ["/planning/behavior", "/planning/smoother"]
-    assert {k: v.topic for k, v in config.inputs.items()} == {"odometry": "/odom"}
+    assert {k: v.topic for k, v in config.inputs.items()} == {
+        "odometry": "/odom",
+        "pointcloud": "/pointcloud",
+    }
     assert config.inputs["odometry"].transient_local  # reaches any subscriber QoS
-    assert list(config.extra_inputs) == ["pointcloud"] and list(config.input_sources) == [
-        "pointcloud"
-    ]
+    assert list(config.input_sources) == ["pointcloud"]
     assert config.outputs["trajectory"].topic == "/planning/trajectory"
     assert report.inputs["/steering"] is None  # reported, not fed
     assert report.internal == ["/path"]
@@ -128,9 +129,17 @@ def test_every_topic_of_a_ground_truth_type_is_fed():
     )
     config, report = plan_slice([], [_component("a")], endpoints, None, DEFAULT_INPUTS)
     assert config.inputs["odometry"].topic == "/odom_a"
-    assert config.extra_inputs["odom_b"].topic == "/odom_b"
+    assert config.inputs["odom_b"].topic == "/odom_b"
     assert config.input_copies == {"odom_b": "odometry"}
     assert report.inputs["/odom_b"] == "ground truth (odometry)"
+
+
+def test_a_topic_named_like_a_ground_truth_input_has_its_own_name():
+    endpoints = _endpoints(
+        a=({"/planning/trajectory": [TRAJECTORY]}, {"/a": [ODOMETRY], "/odometry": [ODOMETRY]})
+    )
+    config, _ = plan_slice([], [_component("a")], endpoints, None, DEFAULT_INPUTS)
+    assert sorted(spec.topic for spec in config.inputs.values()) == ["/a", "/odometry"]
 
 
 def test_the_map_projector_info_is_sent_before_the_first_tick():
@@ -139,7 +148,7 @@ def test_the_map_projector_info_is_sent_before_the_first_tick():
         a=({"/planning/trajectory": [TRAJECTORY]}, {"/map/map_projector_info": [info]})
     )
     config, _ = plan_slice([], [_component("a")], endpoints, None, DEFAULT_INPUTS)
-    assert config.extra_inputs["map__map_projector_info"].topic == "/map/map_projector_info"
+    assert config.inputs["map__map_projector_info"].topic == "/map/map_projector_info"
     assert config.startup_inputs["map__map_projector_info"].projector_type == "Local"
     assert not config.input_sources
 

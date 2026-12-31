@@ -12,21 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""PlannerAdapter: load Autoware composable nodes into this process and tick them.
+"""NodeTicker: load composable nodes into this process and tick them.
 
 The scenario test owns time, for the timers too. Each ``tick``:
 
 1. forgets which outputs were updated,
-2. stops at every moment since the last tick at which a planner's timer is due, and there
-   publishes ``/clock`` and runs the planners,
-3. publishes ``/clock`` at the input's stamp (every planner runs with ``use_sim_time``), which
-   every planner handles before anything else,
+2. stops at every moment since the last tick at which a node's timer is due, and there
+   publishes ``/clock`` and runs the nodes,
+3. publishes ``/clock`` at the tick's time (every node runs with ``use_sim_time``), which
+   every node handles before anything else,
 4. publishes the inputs that are not ``None`` and waits (wall-clock bounded) until every matched
    reliable reader has them,
 5. runs each SingleThreadedExecutor once, in ``execution_order``: the messages waiting, then
    the timers due, then whatever those made ready,
 6. spins the test's own I/O executor to receive the outputs,
-7. returns them as a PlanningOutput.
+7. returns them as a TickOutput.
 
 Wall timers (``create_wall_timer``) are moved onto the same time, so they run in lockstep as well.
 Nothing spins between ticks. See docs/design.md for why each step is there.
@@ -58,9 +58,8 @@ import yaml
 
 from .interfaces import INPUT_TYPES
 from .interfaces import OUTPUT_TYPES
-from .interfaces import PlanningInput
-from .interfaces import PlanningOutput
 from .interfaces import TRANSIENT_LOCAL_INPUTS
+from .interfaces import TickOutput
 from .interfaces import TickState
 from .interfaces import TopicSpec
 from .interfaces import to_seconds
@@ -72,14 +71,14 @@ TopicRef = Union[str, TopicSpec]
 #: Makes an input's message for a tick; None sends nothing this tick.
 InputSource = Callable[[TickState], Optional[Any]]
 
-#: Every planner runs on the sim time published here.
+#: Every node runs on the sim time published here.
 CLOCK = TopicSpec("/clock", Clock, reliable=False)
 
 _NS_PER_S = 10**9
 
 
-class PlannerNotReadyError(RuntimeError):
-    """The planners' topics did not connect to the test's before the setup timeout."""
+class NotConnectedError(RuntimeError):
+    """The nodes' topics did not connect to the test's before the setup timeout."""
 
 
 def parameter_args(name: str, value: Any) -> list[str]:
@@ -99,7 +98,7 @@ class ComponentConfig:
     package: str
     plugin: str
     name: str
-    #: The executor (a name of PlannerConfig.execution_order) that spins this node.
+    #: The executor (a name of NodeTickerConfig.execution_order) that spins this node.
     executor: str
     namespace: str = ""
     parameter_files: Sequence[str] = ()
@@ -152,31 +151,28 @@ class ComponentConfig:
 
 
 @dataclass
-class PlannerConfig:
-    """The planners under test and the test's ends of their topics."""
+class NodeTickerConfig:
+    """The nodes under test and the test's ends of their topics."""
 
     components: Sequence[ComponentConfig]
     #: Executors, spun in this order every tick. Several components may share one.
     execution_order: Sequence[str]
-    #: PlanningInput field -> topic the planners read it on.
+    #: The topics the test publishes and reads, by a name of the test's choice. A name of
+    #: INPUT_TYPES or OUTPUT_TYPES needs no more than the topic.
     inputs: Mapping[str, TopicRef] = field(default_factory=dict)
-    #: PlanningOutput field -> topic the planners publish it on.
     outputs: Mapping[str, TopicRef] = field(default_factory=dict)
-    #: Planner-specific inputs and outputs (PlanningInput.extra / PlanningOutput.extra).
-    extra_inputs: Mapping[str, TopicSpec] = field(default_factory=dict)
-    extra_outputs: Mapping[str, TopicSpec] = field(default_factory=dict)
-    #: Inputs (of ``extra_inputs``) that get the message of another input, by its name: the
-    #: further topics the planners read it on.
+    #: Inputs that get the message of another input, by its name: the further topics the nodes
+    #: read it on.
     input_copies: Mapping[str, str] = field(default_factory=dict)
-    #: Makes the inputs (of ``extra_inputs``) that do not come from the simulator's ground truth.
-    #: Read by whoever builds the PlanningInput, not by :class:`PlannerAdapter`.
+    #: Makes the inputs that do not come from the simulator's ground truth. Read by the scenario
+    #: driver, not by :class:`NodeTicker`.
     input_sources: Mapping[str, InputSource] = field(default_factory=dict)
-    #: Messages (of ``extra_inputs``) sent and handled once before the first tick, with no
+    #: Messages (of ``inputs``) sent and handled once before the first tick, with no
     #: ``/clock`` yet: what is there before Autoware plans, such as the map. Were the map to come
     #: in a tick, a planner that subscribes to it and to its trigger would take the two in
     #: whichever order its executor holds them, and plan in that tick or not.
     startup_inputs: Mapping[str, Any] = field(default_factory=dict)
-    #: The longest the inputs of a tick may take to reach the planners' readers (wall clock).
+    #: The longest the inputs of a tick may take to reach the nodes' readers (wall clock).
     delivery_timeout_s: float = 1.0
     #: The longest setup may wait for every input and output topic to connect (wall clock).
     setup_timeout_s: float = 10.0
@@ -185,6 +181,8 @@ class PlannerConfig:
 def _resolve(name: str, ref: TopicRef, types: Mapping[str, str], publish: bool) -> TopicSpec:
     if isinstance(ref, TopicSpec):
         return ref
+    if name not in types:
+        raise ValueError(f"{name!r} has no known type: give a TopicSpec, not only a topic")
     return TopicSpec(
         topic=ref,
         msg_type=get_message(types[name]),
@@ -192,36 +190,26 @@ def _resolve(name: str, ref: TopicRef, types: Mapping[str, str], publish: bool) 
     )
 
 
-class PlannerAdapter:
-    """Autoware planners in this process, ticked by the scenario test.
+class NodeTicker:
+    """ROS 2 nodes in this process, ticked by the test.
 
-    ``with PlannerAdapter(config) as planner: output = planner.tick(inputs)``
+    ``with NodeTicker(config) as ticker: output = ticker.tick(seconds, name=message)``
     """
 
-    def __init__(self, config: PlannerConfig) -> None:
+    def __init__(self, config: NodeTickerConfig) -> None:
         unknown = {c.executor for c in config.components} - set(config.execution_order)
         if unknown:
             raise ValueError(f"executors {sorted(unknown)} are not in execution_order")
-        for name in config.inputs:
-            if name not in INPUT_TYPES:
-                raise ValueError(f"{name!r} is not a PlanningInput field")
-        for name in config.outputs:
-            if name not in OUTPUT_TYPES:
-                raise ValueError(f"{name!r} is not a PlanningOutput field")
         self.config = config
-        self._inputs = {
-            **{n: _resolve(n, r, INPUT_TYPES, True) for n, r in config.inputs.items()},
-            **config.extra_inputs,
-        }
-        self._outputs = {
-            **{n: _resolve(n, r, OUTPUT_TYPES, False) for n, r in config.outputs.items()},
-            **config.extra_outputs,
-        }
+        self._inputs = {n: _resolve(n, r, INPUT_TYPES, True) for n, r in config.inputs.items()}
+        self._outputs = {n: _resolve(n, r, OUTPUT_TYPES, False) for n, r in config.outputs.items()}
         self._closed = False
         self._latest: dict[str, Any] = {}
         self._received_at: dict[str, float] = {}
+        #: The messages received since the last tick, by output name.
+        self._received: dict[str, list[Any]] = {}
         self._time: Optional[float] = None
-        #: The sim time the planners are at, and the one of the first tick (ns).
+        #: The sim time the nodes are at, and the one of the first tick (ns).
         self._now_ns: Optional[int] = None
         self._first_ns = 0
         #: Wall seconds each executor spent in the last tick, its timers' steps included, by name.
@@ -229,7 +217,7 @@ class PlannerAdapter:
 
     # -- lifecycle ------------------------------------------------------------------------
 
-    def __enter__(self) -> "PlannerAdapter":
+    def __enter__(self) -> "NodeTicker":
         self.start()
         return self
 
@@ -287,7 +275,7 @@ class PlannerAdapter:
         loader = getattr(self, "_loader", None)
         if loader is not None:
             loader.unload_all()
-        # Every node goes before the context does, even if the caller keeps this adapter: the next
+        # Every node goes before the context does, even if the caller keeps this ticker: the next
         # one initialises the same default context again, under any node still alive.
         del loader
         self._loader = self._io_executor = self._io = None
@@ -297,10 +285,10 @@ class PlannerAdapter:
             context.shutdown()
 
     def _wait_connected(self) -> None:
-        """Wait until every topic of the test has a planner at its other end.
+        """Wait until every topic of the test has a node at its other end.
 
         A topic left unconnected is a remapping or a QoS that does not match: the test would
-        otherwise run its whole scenario against a planner that never hears it.
+        otherwise run its whole scenario against a node that never hears it.
         """
         pending = {*self._inputs, *self._outputs}
         deadline = time.monotonic() + self.config.setup_timeout_s
@@ -314,10 +302,10 @@ class PlannerAdapter:
                     pending.discard(name)
             self._spin_all(0.01)
             time.sleep(0.01)
-        # /clock is best effort: published before a planner's reader is matched, it is lost.
+        # /clock is best effort: published before a node's reader is matched, it is lost.
         while not all(executor.clock_connected() for executor in self._executors.values()):
             if time.monotonic() > deadline:
-                raise PlannerNotReadyError(
+                raise NotConnectedError(
                     f"/clock did not connect in {self.config.setup_timeout_s} s"
                 )
             time.sleep(0.01)
@@ -326,43 +314,53 @@ class PlannerAdapter:
                 f"{n} ({(self._inputs.get(n) or self._outputs[n]).topic})" for n in sorted(pending)
             )
             graph = self._io.topic_names_and_types()
-            raise PlannerNotReadyError(
+            raise NotConnectedError(
                 f"not connected after {self.config.setup_timeout_s} s: {detail}. "
                 f"Topics in the graph: {sorted(graph)}"
             )
 
     # -- ticking --------------------------------------------------------------------------
 
-    def make_input(self, seconds: float, **messages: Any) -> PlanningInput:
-        """Build a PlanningInput at ``seconds`` of sim time; unknown names go to ``extra``."""
-        standard = {k: v for k, v in messages.items() if k in INPUT_TYPES}
-        extra = {k: v for k, v in messages.items() if k not in INPUT_TYPES}
-        return PlanningInput(stamp=to_time(seconds), extra=extra, **standard)
+    def tick(
+        self,
+        stamp: Union[float, Time],
+        messages: Optional[Mapping[str, Any]] = None,
+        /,
+        **named_messages: Any,
+    ) -> TickOutput:
+        """Move the nodes to ``stamp`` (sim time; a number is seconds), with these messages.
 
-    def tick(self, inputs: PlanningInput) -> PlanningOutput:
-        now = to_seconds(inputs.stamp)
+        The messages are given by input name, in a mapping, as keywords or both. ``None``
+        publishes nothing this tick; an empty message is published as given. A list or a tuple is
+        several messages for one topic, published in its order (the CAN frames of a tick). An
+        input that does not change (a map, a route) is given once: a node keeps the last one.
+        """
+        if not isinstance(stamp, Time):
+            stamp = to_time(stamp)
+        given = {**(messages or {}), **named_messages}
+        inputs = {name: message for name, message in given.items() if message is not None}
+        now = to_seconds(stamp)
         if self._time is not None and now < self._time:
             raise ValueError(f"time went backwards: {now} after {self._time}")
-        # Messages a planner left on our readers since the last tick belong to the last tick.
+        # Messages a node left on our readers since the last tick belong to the last tick.
         if self._time is not None:
             self._collect(self._time)
         self._time = now
         self.last_spin_s = dict.fromkeys(self.config.execution_order, 0.0)
 
-        target_ns = inputs.stamp.sec * _NS_PER_S + inputs.stamp.nanosec
+        target_ns = stamp.sec * _NS_PER_S + stamp.nanosec
         if self._now_ns is None:
             # Sim time starts here: nothing was due on the way.
             self._first_ns = target_ns
         else:
             self._run_timers_until(target_ns)
         self._set_time(target_ns)
-        messages = inputs.messages()
         for name, source in self.config.input_copies.items():
-            if source in messages:
-                messages[name] = messages[source]
-        self._step(messages)
+            if source in inputs:
+                inputs[name] = inputs[source]
+        self._step(inputs)
         updated = self._collect(now)
-        return self._output(inputs, updated)
+        return self._output(stamp, updated)
 
     def _step(self, messages: Mapping[str, Any]) -> None:
         """Deliver the messages, then run every executor once, in order."""
@@ -371,42 +369,43 @@ class PlannerAdapter:
             if name not in self._inputs:
                 raise KeyError(f"no topic configured for input {name!r}")
             spec = self._inputs[name]
-            self._io.publish(spec.topic, serialize_message(msg))
+            for one in msg if isinstance(msg, (list, tuple)) else [msg]:
+                self._io.publish(spec.topic, serialize_message(one))
             if spec.reliable:
                 published.append(spec.topic)
         for topic in published:
             if not self._io.wait_for_all_acked(topic, self.config.delivery_timeout_s):
                 _LOG.warning("input on %s was not acknowledged within the timeout", topic)
 
-        self._run_planners()
+        self._run_nodes()
         self._io_executor.spin_all(0.0)  # no time limit
 
     def _run_timers_until(self, target_ns: int) -> None:
         """Stop at every moment before ``target_ns`` at which a timer is due, and run it there.
 
-        It works on what the planners have by then: the inputs of the last tick.
+        It works on what the nodes have by then: the inputs of the last tick.
         """
         while True:
             wait_ns = min(e.time_until_next_timer() for e in self._executors.values())
             if self._now_ns + wait_ns >= target_ns:
                 return
             self._set_time(self._now_ns + wait_ns)
-            self._run_planners()
+            self._run_nodes()
 
     def _set_time(self, now_ns: int) -> None:
-        """Move every planner's clock, before any of them runs."""
+        """Move every node's clock, before any of them runs."""
         self._native.set_stepped_steady_time(now_ns - self._first_ns)
         stamp = Time(sec=now_ns // _NS_PER_S, nanosec=now_ns % _NS_PER_S)
         self._io.publish(CLOCK.topic, serialize_message(Clock(clock=stamp)))
         for name, executor in self._executors.items():
             if not executor.take_clock(self.config.delivery_timeout_s):
                 raise RuntimeError(
-                    f"/clock did not reach the planners on executor {name!r} within "
+                    f"/clock did not reach the nodes on executor {name!r} within "
                     f"{self.config.delivery_timeout_s} s"
                 )
         self._now_ns = now_ns
 
-    def _run_planners(self) -> None:
+    def _run_nodes(self) -> None:
         """Run every executor once, in order, at the time as it stands, however long it takes."""
         for name in self.config.execution_order:
             executor = self._executors[name]
@@ -425,18 +424,20 @@ class PlannerAdapter:
         for name, spec in self._outputs.items():
             received = self._io.take(spec.topic)
             if received:
-                self._latest[name] = deserialize_message(received[-1], spec.msg_type)
+                messages = [deserialize_message(data, spec.msg_type) for data in received]
+                self._received.setdefault(name, []).extend(messages)
+                self._latest[name] = messages[-1]
                 self._received_at[name] = now
                 updated.add(name)
         return updated
 
-    def _output(self, inputs: PlanningInput, updated: set[str]) -> PlanningOutput:
-        standard = {k: v for k, v in self._latest.items() if k in OUTPUT_TYPES}
-        extra = {k: v for k, v in self._latest.items() if k not in OUTPUT_TYPES}
-        return PlanningOutput(
-            stamp=inputs.stamp,
-            extra=extra,
-            updated_fields=frozenset(updated),
+    def _output(self, stamp: Time, updated: set[str]) -> TickOutput:
+        received = {name: tuple(messages) for name, messages in self._received.items()}
+        self._received = {}
+        return TickOutput(
+            stamp=stamp,
+            latest=dict(self._latest),
+            received=received,
+            updated_names=frozenset(updated),
             received_at=dict(self._received_at),
-            **standard,
         )

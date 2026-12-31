@@ -12,19 +12,18 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""PlanningInput and PlanningOutput: the existing Autoware messages of one tick, as they are."""
+"""The topics of a tick, and what the nodes published in it: the ROS 2 messages as they are."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field
-from dataclasses import fields
 from typing import Any
 from typing import Optional
 
 from builtin_interfaces.msg import Time
 
-#: The ROS 2 type of each PlanningInput field.
+#: Autoware's planning inputs: names that need no more than a topic in NodeTickerConfig.inputs.
 INPUT_TYPES: dict[str, str] = {
     "odometry": "nav_msgs/msg/Odometry",
     "acceleration": "geometry_msgs/msg/AccelWithCovarianceStamped",
@@ -39,7 +38,7 @@ INPUT_TYPES: dict[str, str] = {
     "velocity_limit": "autoware_internal_planning_msgs/msg/VelocityLimit",
 }
 
-#: The ROS 2 type of each PlanningOutput field.
+#: Autoware's planning outputs, likewise for NodeTickerConfig.outputs.
 OUTPUT_TYPES: dict[str, str] = {
     "path": "autoware_planning_msgs/msg/Path",
     "path_with_lane_id": "autoware_internal_planning_msgs/msg/PathWithLaneId",
@@ -64,7 +63,7 @@ def ros_type_name(msg_class: type) -> str:
 
 @dataclass
 class TopicSpec:
-    """A topic the test publishes or reads, with the QoS of the planner's end of it."""
+    """A topic the test publishes or reads, with the QoS of the node's end of it."""
 
     topic: str
     msg_type: Any  # a ROS 2 message class
@@ -75,41 +74,6 @@ class TopicSpec:
     @property
     def type_name(self) -> str:
         return ros_type_name(self.msg_type)
-
-
-@dataclass
-class PlanningInput:
-    """What the planners are given at one tick.
-
-    ``None`` publishes nothing this tick; an empty message (no objects, an empty trajectory) is
-    published as given. Static inputs (map, route) are set on the tick they first appear or
-    change, and left ``None`` otherwise: a planner keeps the last one, as it does in Autoware.
-    """
-
-    stamp: Time
-    odometry: Optional[Any] = None
-    acceleration: Optional[Any] = None
-    predicted_objects: Optional[Any] = None
-    traffic_signals: Optional[Any] = None
-    vector_map: Optional[Any] = None
-    route: Optional[Any] = None
-    path: Optional[Any] = None
-    path_with_lane_id: Optional[Any] = None
-    trajectory: Optional[Any] = None
-    candidate_trajectories: Optional[Any] = None
-    velocity_limit: Optional[Any] = None
-    #: Messages for the planner-specific topics of PlannerConfig.extra_inputs, by name.
-    extra: dict[str, Any] = field(default_factory=dict)
-
-    def messages(self) -> dict[str, Any]:
-        """Return the named messages to publish this tick (standard fields, then extras)."""
-        out = {
-            f.name: getattr(self, f.name)
-            for f in fields(self)
-            if f.name in INPUT_TYPES and getattr(self, f.name) is not None
-        }
-        out.update(self.extra)
-        return out
 
 
 @dataclass(frozen=True)
@@ -123,30 +87,42 @@ class TickState:
 
 
 @dataclass
-class PlanningOutput:
-    """What the planners published, as the messages they published.
+class TickOutput:
+    """What the nodes published, by output name, as the messages they published.
 
-    Each field holds the newest message received on its topic so far, from this tick or an
-    earlier one: a planner slower than the simulation does not publish every tick, and its last
-    output is what a controller would track. ``updated`` names the fields received this tick, and
-    ``received_at`` the sim time each was last received at.
+    ``output[name]`` is the newest message received on a topic so far, from this tick or an
+    earlier one: a node slower than the simulation does not publish every tick, and its last
+    output is what its reader would work on. ``output.get(name)`` is ``None`` before the first.
     """
 
     stamp: Time
-    path: Optional[Any] = None
-    path_with_lane_id: Optional[Any] = None
-    trajectory: Optional[Any] = None
-    candidate_trajectories: Optional[Any] = None
-    scored_candidate_trajectories: Optional[Any] = None
-    planning_factors: Optional[Any] = None
-    diagnostics: Optional[Any] = None
-    extra: dict[str, Any] = field(default_factory=dict)
-    updated_fields: frozenset[str] = frozenset()
+    #: The newest message of every output that was ever received.
+    latest: dict[str, Any] = field(default_factory=dict)
+    #: The messages received since the last tick, oldest first.
+    received: dict[str, tuple[Any, ...]] = field(default_factory=dict)
+    #: The outputs received during this tick.
+    updated_names: frozenset[str] = frozenset()
+    #: The sim time each output was last received at.
     received_at: dict[str, float] = field(default_factory=dict)
 
+    def __getitem__(self, name: str) -> Any:
+        return self.latest[name]
+
+    def get(self, name: str) -> Optional[Any]:
+        """Return the newest message received on ``name``, or None if there was none yet."""
+        return self.latest.get(name)
+
+    def all(self, name: str) -> tuple[Any, ...]:
+        """Every message received on ``name`` since the last tick, oldest first.
+
+        For a topic that carries several messages a tick, each of which counts. The topic's
+        ``TopicSpec.depth`` has to hold them all: a reader keeps no more.
+        """
+        return self.received.get(name, ())
+
     def updated(self, name: str) -> bool:
-        """Whether ``name`` (a field or an extra output) was received during this tick."""
-        return name in self.updated_fields
+        """Whether ``name`` was received during this tick."""
+        return name in self.updated_names
 
     def age(self, name: str) -> Optional[float]:
         """Sim seconds since ``name`` was last received, or None if it never was."""
